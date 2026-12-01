@@ -39,18 +39,20 @@ NodeCrypt is a truly end-to-end encrypted chat system that implements a complete
 
 ## 📞 Voice / Video Calls
 
-Two new buttons next to the message input: **Voice call** and **Video call** (WebRTC).
+Two buttons next to the message input: **Voice call** and **Video call** (WebRTC).
 
-- **Who to call**: if you are in a private chat with someone, that user is called directly; in a two-member room the other member is called directly; in a larger room a member picker appears.
-- **Signaling**: SDP / ICE are sent point-to-point through NodeCrypt's existing end-to-end encrypted channel. Other members cannot see them and the server cannot decrypt them.
-- **Media**: audio/video flows peer-to-peer with WebRTC DTLS-SRTP and never touches the server; the server only relays encrypted signaling.
-- **Answering**: the callee sees an incoming-call card (with vibration) and media permissions are requested only after pressing Accept — never automatically.
-- **Controls**: mute, camera on/off, hang up, plus a call timer.
+- **1:1 and group calls**: in a two-member room the other member is called directly; with 3+ members a multi-select picker appears. You can also mark the call as **Open**, which shows a "Join call" banner to everyone in the room (mesh limit: 6 participants).
+- **Explicit consent**: the callee sees an incoming-call card and media permissions are requested only after pressing Accept.
+- **Open calls**: non-participants see a floating banner with the host and participant count and can join or dismiss it at any time.
+- **Host**: the person who starts the call; when the host hangs up the whole call ends, while other members just leave.
+- **Signaling**: SDP / ICE travel through NodeCrypt's existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
+- **Media**: WebRTC DTLS-SRTP peer-to-peer mesh, never through the server. A new joiner offers to every member on the roster and existing members only answer, which avoids multi-party offer collisions.
+- **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
 
 ### TURN for symmetric NAT
 
-Only public STUN servers are configured by default; two peers behind symmetric NAT or strict firewalls may fail to connect. Configure your own TURN server from the browser console (stored in localStorage, refresh afterwards):
+Only public STUN servers are configured by default; peers behind symmetric NAT or strict firewalls may fail to connect. Configure your own TURN server from the browser console (stored in localStorage, refresh afterwards):
 
 ```js
 localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
@@ -61,7 +63,7 @@ localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
 
 Reset: `localStorage.removeItem('nodecrypt_ice_servers')`.
 
-> Calls are 1:1; multiple calls in one room do not interfere. Call events are not persisted as chat history — only a system notice is appended to the chat area.
+> Group calls use a mesh topology, so upstream bandwidth grows with the number of participants — keep it to 4-6 people. Call events are not persisted as chat history, only a system notice is appended.
 
 ## 🔐 Zero-Knowledge Architecture Design
 

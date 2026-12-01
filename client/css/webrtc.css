@@ -1,5 +1,5 @@
 /* NodeCrypt WebRTC 语音/视频通话样式
-   Voice & video call UI for NodeCrypt */
+   Voice & video call UI for NodeCrypt (1:1 + group mesh) */
 
 .nc-call-hidden {
 	display: none !important;
@@ -9,17 +9,33 @@
 /* 输入框旁的通话按钮 / Call buttons next to the send button            */
 /* ------------------------------------------------------------------ */
 
+.chat-input-area {
+	flex-wrap: nowrap;
+	gap: 6px;
+}
+
+.chat-input-area .chat-input-wrapper {
+	flex: 1 1 auto;
+	width: auto;
+	min-width: 0;
+}
+
+.chat-input-area .send-message-btn {
+	flex: 0 0 auto;
+}
+
 .nc-call-buttons {
 	display: flex;
 	align-items: center;
 	gap: 4px;
 	flex: 0 0 auto;
-	margin: 0 6px 0 0;
+	margin: 0 2px 0 0;
 }
 
 .nc-call-start-btn {
 	width: 38px;
 	height: 38px;
+	flex: 0 0 auto;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -39,11 +55,6 @@
 
 .nc-call-start-btn:active {
 	transform: scale(0.92);
-}
-
-.nc-call-start-btn:disabled {
-	opacity: 0.35;
-	cursor: default;
 }
 
 /* ------------------------------------------------------------------ */
@@ -70,8 +81,8 @@
 }
 
 .nc-call-card {
-	width: min(680px, 100%);
-	max-height: min(86vh, 760px);
+	width: min(880px, 100%);
+	height: min(82vh, 720px);
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -94,34 +105,8 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	padding: 16px 20px 12px;
-}
-
-.nc-call-peer {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	min-width: 0;
-}
-
-.nc-call-peer-avatar {
-	width: 46px;
-	height: 46px;
+	padding: 14px 18px 10px;
 	flex: 0 0 auto;
-	border-radius: 50%;
-	overflow: hidden;
-	background: rgba(255, 255, 255, 0.1);
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.nc-call-peer-avatar svg,
-.nc-call-picker-avatar svg,
-.nc-call-placeholder-avatar svg {
-	width: 100%;
-	height: 100%;
-	display: block;
 }
 
 .nc-call-peer-meta {
@@ -149,35 +134,121 @@
 	min-height: 15px;
 }
 
+.nc-call-meta-right {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	flex: 0 0 auto;
+}
+
+.nc-call-count {
+	font-size: 12px;
+	opacity: 0.75;
+}
+
 .nc-call-timer {
 	font-variant-numeric: tabular-nums;
 	font-size: 15px;
 	opacity: 0.8;
-	flex: 0 0 auto;
 }
 
-/* 视频区域 / Stage */
+/* 视频宫格 / Video grid */
 .nc-call-stage {
 	position: relative;
 	flex: 1 1 auto;
-	min-height: 220px;
+	min-height: 0;
 	background: #05070b;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	overflow: hidden;
 }
 
-.nc-call-remote-video {
+.nc-call-grid {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	gap: 8px;
+	padding: 8px;
+	grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+	grid-auto-rows: minmax(0, 1fr);
+	overflow: auto;
+}
+
+.nc-call-grid[data-count="1"] {
+	grid-template-columns: 1fr;
+}
+
+.nc-call-tile {
+	position: relative;
+	min-height: 0;
+	overflow: hidden;
+	border-radius: 12px;
+	background: #131a26;
+}
+
+.nc-call-tile video {
 	position: absolute;
 	inset: 0;
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
-	background: #05070b;
+	background: #0a0e15;
 }
 
-.nc-call-placeholder {
+.nc-call-tile-local video {
+	transform: scaleX(-1);
+}
+
+.nc-call-tile-avatar {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: radial-gradient(circle at 50% 40%, #243146 0%, #121924 70%);
+}
+
+.nc-call-tile-avatar svg {
+	width: 64px;
+	height: 64px;
+	border-radius: 50%;
+	overflow: hidden;
+}
+
+.nc-call-tile-bottom {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 14px 10px 6px;
+	background: linear-gradient(to top, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0));
+	font-size: 12px;
+	pointer-events: none;
+}
+
+.nc-call-tile-name {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.nc-call-tile-state {
+	flex: 0 0 auto;
+	opacity: 0.85;
+}
+
+/* 语音模式：隐藏视频，显示头像 */
+.nc-call-grid.nc-call-audio .nc-call-tile video {
+	display: none;
+}
+
+.nc-call-grid.nc-call-audio .nc-call-tile-avatar {
+	display: flex !important;
+}
+
+/* 来电大图 / Incoming hero */
+.nc-call-incoming-hero {
 	position: absolute;
 	inset: 0;
 	display: flex;
@@ -185,17 +256,23 @@
 	align-items: center;
 	justify-content: center;
 	gap: 10px;
-	padding: 24px;
+	padding: 20px;
 	text-align: center;
 }
 
-.nc-call-placeholder-avatar {
-	width: 96px;
-	height: 96px;
+.nc-call-incoming-avatar {
+	width: 108px;
+	height: 108px;
 	border-radius: 50%;
 	overflow: hidden;
 	background: rgba(255, 255, 255, 0.08);
 	animation: nc-call-avatar-pulse 2s ease-in-out infinite;
+}
+
+.nc-call-incoming-avatar svg {
+	width: 100%;
+	height: 100%;
+	display: block;
 }
 
 @keyframes nc-call-avatar-pulse {
@@ -203,33 +280,14 @@
 	50% { box-shadow: 0 0 0 14px rgba(120, 170, 255, 0); }
 }
 
-.nc-call-placeholder-name {
-	font-size: 18px;
+.nc-call-incoming-name {
+	font-size: 20px;
 	font-weight: 600;
 }
 
-.nc-call-placeholder-hint {
+.nc-call-incoming-desc {
 	font-size: 13px;
 	opacity: 0.7;
-	min-height: 16px;
-}
-
-/* 本地画中画 / Local PiP */
-.nc-call-local-video {
-	position: absolute;
-	right: 14px;
-	bottom: 14px;
-	width: 26%;
-	max-width: 180px;
-	min-width: 96px;
-	aspect-ratio: 3 / 4;
-	object-fit: cover;
-	border-radius: 12px;
-	border: 1px solid rgba(255, 255, 255, 0.28);
-	background: #000;
-	transform: scaleX(-1);
-	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-	z-index: 2;
 }
 
 /* 控制栏 / Controls */
@@ -238,7 +296,8 @@
 	align-items: center;
 	justify-content: center;
 	gap: 18px;
-	padding: 16px 20px 20px;
+	padding: 12px 18px 18px;
+	flex: 0 0 auto;
 }
 
 .nc-call-ctrl {
@@ -296,8 +355,9 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	gap: 48px;
-	padding: 18px 20px 24px;
+	gap: 64px;
+	padding: 10px 20px 22px;
+	flex: 0 0 auto;
 }
 
 .nc-call-action {
@@ -344,7 +404,72 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* 成员选择器 / Peer picker                                            */
+/* 公开通话横幅 / Open-call banner                                     */
+/* ------------------------------------------------------------------ */
+
+.nc-call-banner {
+	position: fixed;
+	left: 50%;
+	bottom: 96px;
+	transform: translateX(-50%);
+	z-index: 8500;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-width: calc(100vw - 24px);
+	padding: 8px 10px 8px 14px;
+	border-radius: 999px;
+	background: rgba(25, 32, 45, 0.96);
+	color: #fff;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+	font-size: 13px;
+}
+
+.nc-call-banner-dot {
+	width: 8px;
+	height: 8px;
+	flex: 0 0 auto;
+	border-radius: 50%;
+	background: #2ecc71;
+	animation: nc-call-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes nc-call-dot {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.3; }
+}
+
+.nc-call-banner-text {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 46vw;
+}
+
+.nc-call-banner-join {
+	flex: 0 0 auto;
+	border: none;
+	border-radius: 999px;
+	padding: 5px 12px;
+	background: #2ecc71;
+	color: #08210f;
+	font-weight: 600;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.nc-call-banner-dismiss {
+	flex: 0 0 auto;
+	border: none;
+	background: transparent;
+	color: rgba(255, 255, 255, 0.65);
+	cursor: pointer;
+	padding: 3px 5px;
+	font-size: 13px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 成员多选 / Peer picker                                              */
 /* ------------------------------------------------------------------ */
 
 .nc-call-picker {
@@ -367,8 +492,8 @@
 
 .nc-call-picker-card {
 	position: relative;
-	width: min(360px, 100%);
-	max-height: 70vh;
+	width: min(380px, 100%);
+	max-height: min(80vh, 620px);
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -398,19 +523,17 @@
 .nc-call-picker-list {
 	overflow-y: auto;
 	padding: 6px;
+	min-height: 60px;
 }
 
 .nc-call-picker-item {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	gap: 10px;
 	width: 100%;
-	padding: 10px 12px;
-	border: none;
-	background: transparent;
+	padding: 9px 10px;
 	border-radius: 10px;
 	cursor: pointer;
-	text-align: left;
 	font-size: 14px;
 	color: inherit;
 }
@@ -419,13 +542,26 @@
 	background: rgba(64, 120, 200, 0.1);
 }
 
+.nc-call-picker-check {
+	width: 18px;
+	height: 18px;
+	flex: 0 0 auto;
+	accent-color: #2e8bfe;
+}
+
 .nc-call-picker-avatar {
-	width: 36px;
-	height: 36px;
+	width: 34px;
+	height: 34px;
 	flex: 0 0 auto;
 	border-radius: 50%;
 	overflow: hidden;
 	background: rgba(0, 0, 0, 0.06);
+}
+
+.nc-call-picker-avatar svg {
+	width: 100%;
+	height: 100%;
+	display: block;
 }
 
 .nc-call-picker-name {
@@ -434,58 +570,163 @@
 	text-overflow: ellipsis;
 }
 
+.nc-call-picker-empty {
+	padding: 18px 12px;
+	text-align: center;
+	font-size: 13px;
+	opacity: 0.6;
+}
+
+.nc-call-public-toggle {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 12px 8px;
+	padding: 10px 6px 12px;
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.nc-call-public-toggle input {
+	width: 18px;
+	height: 18px;
+	accent-color: #2e8bfe;
+}
+
+.nc-call-picker-footer {
+	display: flex;
+	gap: 10px;
+	padding: 0 14px 14px;
+}
+
+.nc-call-picker-btn {
+	flex: 1;
+	border: none;
+	border-radius: 10px;
+	padding: 10px 12px;
+	font-size: 14px;
+	cursor: pointer;
+}
+
+.nc-call-picker-btn.secondary {
+	background: rgba(0, 0, 0, 0.06);
+	color: inherit;
+}
+
+.nc-call-picker-btn.primary {
+	background: #2e8bfe;
+	color: #fff;
+	font-weight: 600;
+}
+
+.nc-call-picker-btn.primary:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
 /* ------------------------------------------------------------------ */
 /* 响应式 / Responsive                                                */
 /* ------------------------------------------------------------------ */
 
-@media (max-width: 640px) {
+@media (max-width: 700px) {
 	.nc-call-overlay {
 		padding: 0;
-		align-items: stretch;
 	}
 
 	.nc-call-card {
 		width: 100%;
-		max-height: 100vh;
-		height: 100%;
+		height: 100vh;
+		height: 100dvh;
+		max-height: none;
 		border-radius: 0;
 	}
 
-	.nc-call-stage {
-		min-height: 0;
+	.nc-call-header {
+		padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 8px;
 	}
 
-	.nc-call-local-video {
-		width: 30%;
-		right: 10px;
-		bottom: 10px;
+	.nc-call-grid {
+		gap: 6px;
+		padding: 6px;
+		grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
 	}
 
-	.nc-call-incoming-actions {
-		gap: 64px;
-		padding-bottom: 40px;
+	.nc-call-grid[data-count="2"] {
+		grid-template-columns: 1fr 1fr;
+		grid-auto-rows: minmax(0, 1fr);
+	}
+
+	.nc-call-grid[data-count="3"] {
+		grid-template-columns: 1fr 1fr;
+		grid-auto-rows: minmax(0, 1fr);
+	}
+
+	.nc-call-grid[data-count="3"] .nc-call-tile:last-child {
+		grid-column: 1 / -1;
+	}
+
+	.nc-call-tile-avatar svg {
+		width: 48px;
+		height: 48px;
 	}
 
 	.nc-call-controls {
-		padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+		gap: 22px;
+		padding: 10px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+	}
+
+	.nc-call-ctrl {
+		width: 54px;
+		height: 54px;
+	}
+
+	.nc-call-incoming-actions {
+		gap: 72px;
+		padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+	}
+
+	.nc-call-banner {
+		bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+	}
+
+	.nc-call-banner-text {
+		max-width: 56vw;
+	}
+
+	.chat-input-area {
+		gap: 4px;
 	}
 
 	.nc-call-buttons {
-		margin-right: 2px;
+		gap: 0;
+		margin-right: 0;
 	}
 
 	.nc-call-start-btn {
-		width: 34px;
-		height: 34px;
+		width: 32px;
+		height: 32px;
+	}
+
+	.nc-call-picker {
+		padding: 12px;
+		align-items: flex-end;
+	}
+
+	.nc-call-picker-card {
+		width: 100%;
+		max-height: 78vh;
+		border-radius: 16px 16px 0 0;
+		padding-bottom: env(safe-area-inset-bottom, 0px);
 	}
 }
 
-/* 减少动画偏好 */
 @media (prefers-reduced-motion: reduce) {
 	.nc-call-overlay,
 	.nc-call-card,
-	.nc-call-placeholder-avatar,
-	.nc-call-action-accept .nc-call-action-icon {
+	.nc-call-incoming-avatar,
+	.nc-call-action-accept .nc-call-action-icon,
+	.nc-call-banner-dot {
 		animation: none;
 	}
 }

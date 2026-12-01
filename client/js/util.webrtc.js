@@ -1,11 +1,12 @@
-// WebRTC 语音 / 视频通话
-// WebRTC voice & video calls for NodeCrypt
+// WebRTC 语音 / 视频通话（1 对 1 + 多人 mesh 群聊）
+// WebRTC voice & video calls (1:1 and small-group mesh) for NodeCrypt
 //
 // 设计要点 / Design notes:
-// - 信令走 NodeCrypt 已有的端到端加密通道（点对点直发，不经过其他成员）
-// - 只在“已进入私聊对象”或“房间里只有两个人”时直接呼叫，多人房间弹出成员选择器
-// - 不自动接听、不自动开麦开摄像头：先显示来电条，用户确认后才 getUserMedia
-// - 默认只配 STUN；如需跨对称 NAT 自行配置 TURN（localStorage: nodecrypt_ice_servers）
+// - 信令全程走 NodeCrypt 已有的端到端加密通道：邀请/加入用点对点直发，公开通话用房间广播
+// - 媒体是浏览器之间的 P2P mesh（人数上限 MAX_PARTICIPANTS），服务端只中继加密信令
+// - 群通话：发起者多选成员定向邀请，或勾选“公开”让房间内任何人从横幅加入
+// - 新加入者向名单中每个已在线成员发 offer，已在线成员只应答——避免多人同时呼叫的 offer 冲突
+// - 接听/加入前不申请麦克风摄像头，用户确认后才 getUserMedia
 
 import { roomsData, activeRoomIndex } from './room.js';
 import { addSystemMsg } from './chat.js';
@@ -15,8 +16,10 @@ import { $, $id } from './util.dom.js';
 import { t } from './util.i18n.js';
 
 const SIGNAL_TYPE = 'webrtc-signal';
-const RING_TIMEOUT_MS = 45000;      // 呼叫方等待应答
-const INCOMING_TIMEOUT_MS = 60000;  // 被叫方等待接听
+const MAX_PARTICIPANTS = 6;
+const RING_TIMEOUT_MS = 60000;   // 被邀请方等待接听
+const JOIN_TIMEOUT_MS = 15000;   // 加入者等待房主名单
+const PUBLIC_BANNER_ID = 'nc-call-banner';
 
 const DEFAULT_ICE_SERVERS = [
 	{ urls: 'stun:stun.cloudflare.com:3478' },
@@ -24,24 +27,29 @@ const DEFAULT_ICE_SERVERS = [
 ];
 
 const state = {
-	status: 'idle',        // idle | outgoing | incoming | connecting | active
-	callType: null,        // audio | video
-	callId: null,
-	peerId: null,
-	peerName: '',
-	pc: null,
+	status: 'idle',          // idle | incoming | connecting | active
+	callType: null,          // audio | video
+	sessionId: null,
+	hostId: null,
+	hostName: '',
+	isHost: false,
+	mode: 'direct',          // direct | public
+	participants: new Map(), // clientId -> { clientId, name, pc, stream, connected }
+	tiles: new Map(),        // clientId -> tile elements
 	localStream: null,
-	remoteStream: null,
-	pendingCandidates: [],
-	remoteOffer: null,
 	startedAt: 0,
 	timerId: null,
 	ringTimer: null,
+	joinTimer: null,
 	muted: false,
 	camOff: false,
-	initialized: false,
+	incoming: null,          // { sessionId, callType, hostId, hostName, mode }
+	publicInvite: null,      // { sessionId, callType, hostId, hostName, count }
+	dismissedSession: null,
 	picking: false,
-	pickerResolver: null
+	pickerResolver: null,
+	iceQueues: new Map(),
+	initialized: false
 };
 
 /* ------------------------------------------------------------------ */
@@ -55,6 +63,31 @@ function getRoom() {
 function myId() {
 	const rd = getRoom();
 	return rd ? rd.myId : null;
+}
+
+function myName() {
+	const rd = getRoom();
+	return rd ? (rd.myUserName || '') : '';
+}
+
+function inCall() {
+	return state.status === 'connecting' || state.status === 'active';
+}
+
+// 把自己也登记进参与者名单（统计人数、生成名单时都要用到）
+function addSelfParticipant() {
+	const id = myId();
+	if (!id) return;
+	if (!state.participants.has(id)) {
+		state.participants.set(id, {
+			clientId: id,
+			name: myName() || t('call.me', '我'),
+			pc: null,
+			stream: null,
+			connected: true,
+			self: true
+		});
+	}
 }
 
 function systemMsg(text) {
@@ -98,26 +131,48 @@ function safeAvatar(name) {
 	}
 }
 
+function peopleLabel(count) {
+	return `${count}${t('call.people_unit', ' 人')}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* 信令 / Signaling                                                     */
 /* ------------------------------------------------------------------ */
 
-// 通过 NodeCrypt 的加密通道点对点发送信令
-// Send a signaling packet directly to one peer over the existing E2EE channel
-function sendSignal(kind, payload = {}, toId = state.peerId, callId = state.callId) {
+function signal(kind, payload = {}, toId = null, sessionId = null) {
 	const rd = getRoom();
 	if (!rd || !rd.chat || typeof rd.chat.sendDirectMessage !== 'function' || !toId) return false;
 	return rd.chat.sendDirectMessage(toId, SIGNAL_TYPE, {
 		kind,
-		callId,
+		sessionId: sessionId || state.sessionId,
 		callType: state.callType,
+		mode: state.mode,
+		hostId: state.hostId,
+		hostName: state.hostName || myName(),
 		from: rd.myId,
 		name: rd.myUserName || '',
 		payload
 	});
 }
 
-// 检查对方是否具备收信令的条件（对方密钥交换已完成）
+// 房间广播（公开通话邀请/结束、人数更新）
+function broadcast(kind, extra = {}, sessionId = null) {
+	const rd = getRoom();
+	if (!rd || !rd.chat || typeof rd.chat.sendChannelMessage !== 'function') return false;
+	return rd.chat.sendChannelMessage(SIGNAL_TYPE, {
+		kind,
+		sessionId: sessionId || state.sessionId,
+		callType: state.callType,
+		mode: 'public',
+		hostId: state.hostId,
+		hostName: state.hostName || myName(),
+		from: rd.myId,
+		name: rd.myUserName || '',
+		count: state.participants.size,
+		...extra
+	});
+}
+
 function canReach(clientId) {
 	const rd = getRoom();
 	if (!rd || !rd.chat || !rd.chat.channel) return false;
@@ -126,243 +181,134 @@ function canReach(clientId) {
 }
 
 export function handleIncomingSignal(idx, clientId, userName, data) {
-	if (idx !== activeRoomIndex) return; // 只在当前房间处理
+	if (idx !== activeRoomIndex) return;
 	if (!data || typeof data !== 'object' || !data.kind) return;
 	if (data.from && data.from === myId()) return;
 
 	const name = data.name || userName || clientId;
+	const payload = data.payload || {};
 
 	switch (data.kind) {
+		case 'invite':
+			return onInvite(clientId, name, data);
+		case 'public-invite':
+			return onPublicInvite(clientId, name, data);
+		case 'public-end':
+			return onPublicEnd(data);
+		case 'join':
+			return onJoinRequest(clientId, name, data);
+		case 'roster':
+			return onRoster(clientId, data);
+		case 'peer-joined':
+			return onPeerJoined(clientId, name, payload);
 		case 'offer':
 			return onOffer(clientId, name, data);
 		case 'answer':
 			return onAnswer(clientId, data);
 		case 'ice':
 			return onIce(clientId, data);
+		case 'leave':
+			return onLeaveNotice(clientId, data);
+		case 'peer-left':
+			return onPeerLeftNotice(payload);
+		case 'decline':
+			return onDecline(clientId, payload);
+		case 'full':
+			return onFull(clientId);
 		case 'end':
-			return onRemoteEnd(clientId, data);
-		case 'busy':
-			return onRemoteEnd(clientId, { ...data, payload: { reason: 'busy' } });
+			return onEndNotice(clientId, payload);
 		default:
 			return;
 	}
 }
 
 async function onOffer(clientId, name, data) {
-	// 双向同时呼叫：用 callId 做确定性裁决，避免两边都变成被叫而卡死
-	// Glare resolution: the lexicographically smaller callId keeps calling
-	if (state.status === 'outgoing' && state.peerId === clientId) {
-		const mine = String(state.callId || '');
-		const theirs = String(data.callId || '');
-		if (mine <= theirs) {
-			sendSignal('end', { reason: 'collision' }, clientId, theirs);
-			return;
-		}
-		cancelLocalCall();
-	}
-
-	if (state.status !== 'idle') {
-		sendSignal('end', { reason: 'busy' }, clientId, data.callId);
+	if (!inCall() || (data.sessionId && data.sessionId !== state.sessionId)) {
+		signal('decline', { reason: 'busy' }, clientId, data.sessionId);
 		return;
 	}
+	const sdp = data.payload && data.payload.sdp;
+	if (!sdp) return;
 
-	if (!data.payload || !data.payload.sdp) return;
+	if (!state.participants.has(clientId)) addParticipant(clientId, name);
+	const p = ensurePeer(clientId, name);
 
-	state.status = 'incoming';
-	state.callType = data.callType === 'video' ? 'video' : 'audio';
-	state.callId = data.callId || `${clientId}-${Date.now()}`;
-	state.peerId = clientId;
-	state.peerName = name;
-	state.remoteOffer = data.payload.sdp;
-	state.pendingCandidates = [];
-	state.muted = false;
-	state.camOff = false;
-
-	showOverlay('incoming');
-	updateStatusLine(t('call.incoming_hint', 'Incoming call'));
-	renderPeerInfo();
 	try {
-		if (navigator.vibrate) navigator.vibrate([300, 200, 300]);
-	} catch (error) { /* ignore */ }
-
-	state.ringTimer = setTimeout(() => {
-		declineCall('timeout');
-	}, INCOMING_TIMEOUT_MS);
+		if (p.pc.signalingState !== 'stable') {
+			closePeer(clientId);
+			ensurePeer(clientId, name);
+		}
+		const pc = state.participants.get(clientId).pc;
+		await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+		flushIce(clientId);
+		const answer = await pc.createAnswer();
+		await pc.setLocalDescription(answer);
+		signal('answer', { sdp: { type: answer.type, sdp: answer.sdp } }, clientId);
+		setStatusText(t('call.connecting', '连接中…'));
+	} catch (error) {
+		console.error('[webrtc] answer offer failed', error);
+	}
 }
 
 async function onAnswer(clientId, data) {
-	if (state.peerId !== clientId || !state.pc) return;
-	if (data.callId && state.callId && String(data.callId) !== String(state.callId)) return;
-	if (!data.payload || !data.payload.sdp) return;
+	const p = state.participants.get(clientId);
+	if (!p || !p.pc) return;
+	if (data.sessionId && data.sessionId !== state.sessionId) return;
+	const sdp = data.payload && data.payload.sdp;
+	if (!sdp) return;
 	try {
-		await state.pc.setRemoteDescription(new RTCSessionDescription(data.payload.sdp));
-		flushPendingCandidates();
-		setStatus('connecting');
-		updateStatusLine(t('call.connecting', 'Connecting…'));
+		await p.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+		flushIce(clientId);
+		setStatusText(t('call.connecting', '连接中…'));
 	} catch (error) {
 		console.error('[webrtc] setRemoteDescription(answer) failed', error);
-		failCall('connection_failed');
 	}
 }
 
 async function onIce(clientId, data) {
-	if (state.peerId !== clientId) return;
-	if (data.callId && state.callId && String(data.callId) !== String(state.callId)) return;
+	const p = state.participants.get(clientId);
+	if (!p) return;
+	if (data.sessionId && data.sessionId !== state.sessionId) return;
 	const candidate = data.payload && data.payload.candidate;
 	if (!candidate) return;
-	if (!state.pc || !state.pc.remoteDescription) {
-		state.pendingCandidates.push(candidate);
+	if (!p.pc || !p.pc.remoteDescription) {
+		queueIce(clientId, candidate);
 		return;
 	}
 	try {
-		await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+		await p.pc.addIceCandidate(new RTCIceCandidate(candidate));
 	} catch (error) {
 		console.warn('[webrtc] addIceCandidate failed', error);
 	}
 }
 
-function flushPendingCandidates() {
-	if (!state.pc) return;
-	const queue = state.pendingCandidates;
-	state.pendingCandidates = [];
-	queue.forEach(async (candidate) => {
+function queueIce(clientId, candidate) {
+	const q = state.iceQueues.get(clientId) || [];
+	q.push(candidate);
+	state.iceQueues.set(clientId, q);
+}
+
+function flushIce(clientId) {
+	const p = state.participants.get(clientId);
+	const q = state.iceQueues.get(clientId) || [];
+	state.iceQueues.delete(clientId);
+	if (!p || !p.pc) return;
+	q.forEach(async (candidate) => {
 		try {
-			await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+			await p.pc.addIceCandidate(new RTCIceCandidate(candidate));
 		} catch (error) {
 			console.warn('[webrtc] queued addIceCandidate failed', error);
 		}
 	});
 }
 
-function onRemoteEnd(clientId, data) {
-	if (state.peerId !== clientId) return;
-	if (data.callId && state.callId && String(data.callId) !== String(state.callId)) return;
-	const reason = (data.payload && data.payload.reason) || 'ended';
-	const duration = state.startedAt ? Date.now() - state.startedAt : 0;
-	const prevStatus = state.status;
-
-	if (reason === 'collision') {
-		// 对方在裁决中胜出：只有还在呼叫中才静默取消；
-		// 如果已经收到对方的 offer 进入来电状态，就继续等用户接听
-		if (state.status === 'outgoing') cancelLocalCall();
-		return;
-	}
-
-	cleanupCall();
-	showEndedMessage(reason, duration, prevStatus);
-}
-
-function showEndedMessage(reason, duration, prevStatus) {
-	// 还在响铃阶段就结束 → 对来电方来说是“未接/已取消”
-	if (prevStatus === 'incoming' && (reason === 'hangup' || reason === 'ended' || reason === 'cancel' || reason === 'timeout')) {
-		systemMsg(t('call.missed', '未接来电'));
-		return;
-	}
-	switch (reason) {
-		case 'busy':
-			systemMsg(t('call.peer_busy', '对方正在通话中'));
-			break;
-		case 'declined':
-			systemMsg(t('call.declined_by_peer', '对方拒绝了通话'));
-			break;
-		case 'cancel':
-			systemMsg(t('call.canceled', '通话已取消'));
-			break;
-		case 'timeout':
-			systemMsg(t('call.missed', '未接来电'));
-			break;
-		default:
-			if (duration > 0) {
-				systemMsg(`${t('call.ended', '通话结束')} · ${formatDuration(duration)}`);
-			} else {
-				systemMsg(t('call.ended', '通话结束'));
-			}
-	}
-}
-
 /* ------------------------------------------------------------------ */
-/* 呼叫流程 / Call flow                                                 */
+/* 发起 / 邀请 / 加入                                                  */
 /* ------------------------------------------------------------------ */
 
-function resolvePeer(type) {
-	const rd = getRoom();
-	if (!rd || !rd.chat) {
-		systemMsg(t('call.not_in_room', '请先进入房间再发起通话'));
-		return Promise.resolve(null);
-	}
-	const others = (rd.userList || []).filter(u => u.clientId !== rd.myId);
-
-	if (others.length === 0) {
-		systemMsg(t('call.no_peer', '房间里没有其他成员'));
-		return Promise.resolve(null);
-	}
-
-	// 已在私聊某人 → 直接呼叫该对象
-	if (rd.privateChatTargetId) {
-		const target = others.find(u => u.clientId === rd.privateChatTargetId);
-		if (target) return Promise.resolve(target);
-	}
-
-	// 房间里只有两个人 → 直接呼叫
-	if (others.length === 1) return Promise.resolve(others[0]);
-
-	// 多人房间 → 先选人
-	return showPeerPicker(others, type);
-}
-
-function showPeerPicker(users, type) {
-	return new Promise((resolve) => {
-		const picker = $id('nc-call-picker');
-		const list = $id('nc-call-picker-list');
-		if (!picker || !list) return resolve(null);
-
-		state.pickerResolver = resolve;
-
-		list.innerHTML = '';
-		users.forEach((user) => {
-			const name = peerNameOf(user, 'Anonymous');
-			const row = document.createElement('button');
-			row.type = 'button';
-			row.className = 'nc-call-picker-item';
-			row.innerHTML = `<span class="nc-call-picker-avatar">${safeAvatar(name)}</span><span class="nc-call-picker-name">${escapeHTML(name)}</span>`;
-			row.addEventListener('click', () => {
-				const finish = state.pickerResolver;
-				state.pickerResolver = null;
-				closePicker();
-				if (finish) finish(user);
-			});
-			list.appendChild(row);
-		});
-
-		const title = $id('nc-call-picker-title');
-		if (title) {
-			title.textContent = type === 'video'
-				? t('call.choose_peer_video', '选择视频通话对象')
-				: t('call.choose_peer_audio', '选择语音通话对象');
-		}
-
-		const backdrop = $id('nc-call-picker-backdrop');
-		const cancel = $id('nc-call-picker-cancel');
-		if (backdrop) backdrop.onclick = closePicker;
-		if (cancel) cancel.onclick = closePicker;
-
-		picker.classList.remove('nc-call-hidden');
-	});
-}
-
-function closePicker() {
-	const picker = $id('nc-call-picker');
-	if (picker) picker.classList.add('nc-call-hidden');
-	if (state.pickerResolver) {
-		const finish = state.pickerResolver;
-		state.pickerResolver = null;
-		finish(null);
-	}
-}
-
-export async function startCall(type, peerArg) {
-	if (state.picking) return; // 选人面板已打开，忽略重复点击
-	if (state.status !== 'idle') {
+export async function startCall(type, planArg) {
+	if (state.picking) return;
+	if (inCall() || state.status === 'incoming') {
 		systemMsg(t('call.already_in_call', '当前已在通话中'));
 		return;
 	}
@@ -372,204 +318,462 @@ export async function startCall(type, peerArg) {
 	}
 
 	state.picking = true;
-	let peer = peerArg;
+	let plan = planArg;
 	try {
-		peer = peerArg || await resolvePeer(type);
+		plan = planArg || quickPlan() || await pickPlan(type);
 	} finally {
 		state.picking = false;
 	}
-	if (!peer) return;
+	if (!plan) return;
 
-	if (!canReach(peer.clientId)) {
-		systemMsg(t('call.security_not_ready', '对方的安全通道尚未建立，请稍后再试'));
+	const rd = getRoom();
+	if (!rd || !rd.chat) {
+		systemMsg(t('call.not_in_room', '请先进入房间再发起通话'));
 		return;
 	}
 
-	const rd = getRoom();
-	state.status = 'outgoing';
+	const mode = plan.mode === 'public' ? 'public' : 'direct';
+	const targets = (plan.targets || []).filter(user => user && user.clientId && canReach(user.clientId));
+	if (mode !== 'public' && targets.length === 0) {
+		systemMsg(t('call.no_peer', '房间里没有可邀请的成员'));
+		return;
+	}
+
+	state.status = 'connecting';
 	state.callType = type === 'video' ? 'video' : 'audio';
-	state.peerId = peer.clientId;
-	state.peerName = peerNameOf(peer, 'Anonymous');
-	state.callId = `${rd.myId}-${Date.now()}`;
+	state.sessionId = `${rd.myId}-${Date.now()}`;
+	state.hostId = rd.myId;
+	state.hostName = myName() || 'Host';
+	state.isHost = true;
+	state.mode = mode;
+	state.participants.clear();
+	state.iceQueues.clear();
 	state.muted = false;
 	state.camOff = false;
-	state.pendingCandidates = [];
 
-	showOverlay('outgoing');
-	renderPeerInfo();
-	updateStatusLine(t('call.requesting_media', '正在获取麦克风/摄像头…'));
+	showOverlay('call');
+	addSelfParticipant();
+	updateHeader();
+	renderSelfTile();
+	setStatusText(t('call.requesting_media', '正在获取麦克风/摄像头…'));
 
 	try {
 		await acquireMedia(state.callType);
 	} catch (error) {
 		handleMediaError(error);
-		cancelLocalCall();
+		cleanupAll();
 		return;
 	}
 
-	if (state.status !== 'outgoing') {
-		// 用户在获取设备期间取消了
-		if (state.localStream) {
-			state.localStream.getTracks().forEach(track => track.stop());
-			state.localStream = null;
-		}
+	if (!inCall()) {
+		stopLocalStream();
 		return;
 	}
+	attachSelfStream();
 
-	attachLocalStream();
+	if (mode === 'public') {
+		broadcast('public-invite');
+		setStatusText(t('call.waiting_members', '等待成员加入…'));
+	} else {
+		let invited = 0;
+		targets.forEach((user) => {
+			if (signal('invite', { callType: state.callType, mode }, user.clientId)) invited++;
+		});
+		setStatusText(invited > 0
+			? t('call.calling_peers', '正在邀请成员…')
+			: t('call.signal_failed', '通话信令发送失败，请重试'));
+	}
+	updateHeader();
+}
 
+function onInvite(clientId, name, data) {
+	if (inCall() || state.status === 'incoming') {
+		signal('decline', { reason: 'busy' }, clientId, data.sessionId);
+		return;
+	}
+	if (!data.sessionId || !data.hostId) return;
+
+	state.status = 'incoming';
+	state.callType = data.callType === 'video' ? 'video' : 'audio';
+	state.sessionId = data.sessionId;
+	state.hostId = data.hostId;
+	state.hostName = data.hostName || name;
+	state.mode = data.mode || 'direct';
+	state.incoming = { sessionId: data.sessionId, callType: state.callType, hostId: data.hostId, hostName: state.hostName, mode: state.mode };
+
+	showOverlay('incoming');
+	renderIncomingHero(name);
+	updateHeader();
+	setStatusText(t('call.invite_hint', '邀请你加入通话'));
 	try {
-		state.pc = createPeerConnection();
-		state.localStream.getTracks().forEach(track => state.pc.addTrack(track, state.localStream));
-		const offer = await state.pc.createOffer();
-		await state.pc.setLocalDescription(offer);
-		if (!sendSignal('offer', { sdp: { type: offer.type, sdp: offer.sdp } })) {
-			throw new Error('signaling failed');
-		}
-	} catch (error) {
-		console.error('[webrtc] createOffer failed', error);
-		if (error && error.message === 'signaling failed') {
-			systemMsg(t('call.signal_failed', '通话信令发送失败，请重试'));
-			cancelLocalCall();
-			return;
-		}
-		failCall('connection_failed');
-		return;
-	}
+		if (navigator.vibrate) navigator.vibrate([300, 200, 300]);
+	} catch (error) { /* ignore */ }
 
-	updateStatusLine(t('call.calling_peer', '正在呼叫…'));
-	updateOverlayMode('outgoing');
-
+	clearRingTimer();
 	state.ringTimer = setTimeout(() => {
-		if (state.status === 'outgoing') {
-			endCall('timeout');
-		}
+		if (state.status === 'incoming') declineInvite('timeout');
 	}, RING_TIMEOUT_MS);
 }
 
-async function acceptCall() {
-	if (state.status !== 'incoming' || !state.remoteOffer) return;
+async function acceptInvite() {
+	const inv = state.incoming;
+	if (!inv || state.status !== 'incoming') return;
 	clearRingTimer();
+	state.incoming = null;
 
 	state.status = 'connecting';
-	updateOverlayMode('connecting');
-	updateStatusLine(t('call.connecting', 'Connecting…'));
+	state.callType = inv.callType;
+	state.sessionId = inv.sessionId;
+	state.hostId = inv.hostId;
+	state.hostName = inv.hostName;
+	state.mode = inv.mode || 'direct';
+	state.isHost = false;
+	state.participants.clear();
+	state.iceQueues.clear();
+	state.muted = false;
+	state.camOff = false;
+
+	hideBanner();
+	showOverlay('call');
+	addSelfParticipant();
+	updateHeader();
+	renderSelfTile();
+	setStatusText(t('call.requesting_media', '正在获取麦克风/摄像头…'));
 
 	try {
 		await acquireMedia(state.callType);
 	} catch (error) {
 		handleMediaError(error);
-		sendSignal('end', { reason: 'media_error' });
-		cleanupCall();
+		signal('decline', { reason: 'media_error' }, inv.hostId, inv.sessionId);
+		cleanupAll();
 		return;
 	}
 
-	attachLocalStream();
+	if (!inCall()) { stopLocalStream(); return; }
+	attachSelfStream();
+	setStatusText(t('call.joining', '正在加入…'));
+
+	if (!signal('join', {}, inv.hostId)) {
+		systemMsg(t('call.join_failed', '加入通话失败，请重试'));
+		cleanupAll();
+		return;
+	}
+
+	clearJoinTimer();
+	state.joinTimer = setTimeout(() => {
+		if (state.status === 'connecting' && state.participants.size <= 1) {
+			systemMsg(t('call.join_failed', '加入通话失败，请重试'));
+			cleanupAll();
+		}
+	}, JOIN_TIMEOUT_MS);
+}
+
+function declineInvite(reason = 'declined') {
+	const inv = state.incoming;
+	if (!inv) return;
+	signal('decline', { reason }, inv.hostId, inv.sessionId);
+	clearRingTimer();
+	state.incoming = null;
+	cleanupAll();
+	if (reason === 'declined') systemMsg(t('call.you_declined', '已拒绝来电'));
+}
+
+// 公开通话：非参与者点“加入”
+async function joinPublic() {
+	const info = state.publicInvite;
+	if (!info || inCall() || state.status === 'incoming') return;
+
+	state.status = 'connecting';
+	state.callType = info.callType === 'video' ? 'video' : 'audio';
+	state.sessionId = info.sessionId;
+	state.hostId = info.hostId;
+	state.hostName = info.hostName;
+	state.mode = 'public';
+	state.isHost = false;
+	state.participants.clear();
+	state.iceQueues.clear();
+
+	hideBanner();
+	showOverlay('call');
+	addSelfParticipant();
+	updateHeader();
+	renderSelfTile();
+	setStatusText(t('call.requesting_media', '正在获取麦克风/摄像头…'));
 
 	try {
-		state.pc = createPeerConnection();
-		state.localStream.getTracks().forEach(track => state.pc.addTrack(track, state.localStream));
-		await state.pc.setRemoteDescription(new RTCSessionDescription(state.remoteOffer));
-		flushPendingCandidates();
-		const answer = await state.pc.createAnswer();
-		await state.pc.setLocalDescription(answer);
-		if (!sendSignal('answer', { sdp: { type: answer.type, sdp: answer.sdp } })) {
-			throw new Error('signaling failed');
-		}
+		await acquireMedia(state.callType);
 	} catch (error) {
-		console.error('[webrtc] answer failed', error);
-		if (error && error.message === 'signaling failed') {
-			systemMsg(t('call.signal_failed', '通话信令发送失败，请重试'));
-			sendSignal('end', { reason: 'connection_failed' });
-			cleanupCall();
-			return;
+		handleMediaError(error);
+		cleanupAll();
+		return;
+	}
+
+	if (!inCall()) { stopLocalStream(); return; }
+	attachSelfStream();
+	setStatusText(t('call.joining', '正在加入…'));
+
+	if (!signal('join', {}, info.hostId)) {
+		systemMsg(t('call.join_failed', '加入通话失败，请重试'));
+		cleanupAll();
+		return;
+	}
+
+	clearJoinTimer();
+	state.joinTimer = setTimeout(() => {
+		if (state.status === 'connecting' && state.participants.size <= 1) {
+			systemMsg(t('call.join_failed', '加入通话失败，请重试'));
+			cleanupAll();
 		}
-		sendSignal('end', { reason: 'connection_failed' });
-		failCall('connection_failed');
+	}, JOIN_TIMEOUT_MS);
+}
+
+/* ------------------------------------------------------------------ */
+/* 主持人处理加入 / 名单                                               */
+/* ------------------------------------------------------------------ */
+
+function onJoinRequest(clientId, name, data) {
+	if (!state.isHost || !inCall()) return;
+	if (!data.sessionId || data.sessionId !== state.sessionId) return;
+	if (state.participants.has(clientId)) return;
+
+	if (state.participants.size >= MAX_PARTICIPANTS) {
+		signal('full', {}, clientId);
+		return;
+	}
+
+	addParticipant(clientId, name);
+	const others = [];
+	state.participants.forEach((p) => {
+		if (p.clientId !== clientId) others.push({ clientId: p.clientId, name: p.name });
+	});
+
+	// 名单里排除加入者自己，包含主持人与已有成员
+	signal('roster', {
+		callType: state.callType,
+		mode: state.mode,
+		hostId: state.hostId,
+		hostName: state.hostName,
+		peers: others
+	}, clientId);
+
+	others.forEach((peer) => {
+		if (peer.clientId === myId()) return;
+		signal('peer-joined', { clientId, name, count: state.participants.size }, peer.clientId);
+	});
+
+	updateHeader();
+	setStatusText(t('call.connected', '通话中'));
+	if (state.mode === 'public') broadcast('public-invite');
+}
+
+function onRoster(clientId, data) {
+	if (data.hostId !== clientId) return;
+	if (data.sessionId && data.sessionId !== state.sessionId) return;
+	clearJoinTimer();
+
+	const payload = data.payload || {};
+	const peers = Array.isArray(payload.peers) ? payload.peers : [];
+	peers.forEach((peer) => {
+		if (!peer || !peer.clientId || peer.clientId === myId()) return;
+		if (!state.participants.has(peer.clientId)) addParticipant(peer.clientId, peer.name);
+		connectTo(peer.clientId, peer.name);
+	});
+
+	setStatusText(peers.length > 0 ? t('call.connecting', '连接中…') : t('call.connected', '通话中'));
+}
+
+function onPeerJoined(clientId, name, payload) {
+	if (!inCall()) return;
+	if (payload && payload.sessionId && payload.sessionId !== state.sessionId) return;
+	const joinedId = (payload && payload.clientId) || clientId;
+	if (!joinedId || joinedId === myId()) return;
+	if (!state.participants.has(joinedId)) addParticipant(joinedId, (payload && payload.name) || name);
+	updateHeader();
+}
+
+async function connectTo(clientId, name) {
+	const existing = state.participants.get(clientId);
+	if (existing && existing.pc && existing.pc.signalingState !== 'stable') return;
+	const p = ensurePeer(clientId, name);
+	try {
+		const offer = await p.pc.createOffer();
+		await p.pc.setLocalDescription(offer);
+		signal('offer', { sdp: { type: offer.type, sdp: offer.sdp } }, clientId);
+	} catch (error) {
+		console.error('[webrtc] createOffer failed', error);
 	}
 }
 
-function declineCall(reason = 'declined') {
-	if (state.status !== 'incoming') return;
-	sendSignal('end', { reason });
-	cleanupCall();
-	if (reason === 'declined') {
-		systemMsg(t('call.you_declined', '已拒绝来电'));
-	}
-}
+/* ------------------------------------------------------------------ */
+/* 离开 / 结束                                                         */
+/* ------------------------------------------------------------------ */
 
 export function endCall(reason = 'ended') {
-	if (state.status === 'idle') return;
-	sendSignal('end', { reason });
-	cleanupCall();
-	if (reason === 'timeout') {
-		systemMsg(t('call.no_answer', '对方无应答'));
+	if (state.status === 'incoming') {
+		declineInvite('declined');
+		return;
 	}
+	if (!inCall()) return;
+
+	if (state.isHost) {
+		state.participants.forEach((p) => {
+			if (p.clientId !== myId()) signal('end', { reason: 'host_ended' }, p.clientId);
+		});
+		if (state.mode === 'public') broadcast('public-end', {});
+		cleanupAll();
+		systemMsg(t('call.ended', '通话结束'));
+	} else {
+		if (state.hostId) signal('leave', {}, state.hostId);
+		cleanupAll();
+		systemMsg(t('call.you_left', '已离开通话'));
+	}
+}
+
+function onLeaveNotice(clientId, data) {
+	if (!state.isHost) return;
+	if (data.sessionId && data.sessionId !== state.sessionId) return;
+	removeParticipant(clientId, false);
+	state.participants.forEach((p) => {
+		if (p.clientId !== myId() && p.clientId !== clientId) {
+			signal('peer-left', { clientId }, p.clientId);
+		}
+	});
+	if (state.mode === 'public') broadcast('public-invite');
+	updateHeader();
+}
+
+function onPeerLeftNotice(payload) {
+	const leftId = payload && payload.clientId;
+	if (!leftId) return;
+	removeParticipant(leftId, false);
+	updateHeader();
+}
+
+function onDecline(clientId, payload) {
+	const reason = (payload && payload.reason) || 'declined';
+	if (reason === 'busy') systemMsg(t('call.peer_busy', '对方正在通话中'));
+	else if (reason === 'full') systemMsg(t('call.room_full', '通话人数已满'));
+	else if (reason !== 'media_error') systemMsg(t('call.declined_by_peer', '对方拒绝了通话'));
+}
+
+function onFull(clientId) {
+	systemMsg(t('call.room_full', '通话人数已满'));
+}
+
+function onEndNotice(clientId, payload) {
+	if (!inCall()) return;
+	const reason = (payload && payload.reason) || 'ended';
+	cleanupAll();
+	if (reason === 'host_ended') {
+		systemMsg(t('call.host_left', '主持人已结束通话'));
+	} else {
+		systemMsg(t('call.ended', '通话结束'));
+	}
+}
+
+function onPublicEnd(data) {
+	if (data.sessionId && state.publicInvite && data.sessionId !== state.publicInvite.sessionId) return;
+	clearPublicInvite();
 }
 
 /* ------------------------------------------------------------------ */
 /* PeerConnection / 媒体                                               */
 /* ------------------------------------------------------------------ */
 
-function createPeerConnection() {
+function ensurePeer(clientId, name) {
+	let p = state.participants.get(clientId);
+	if (p && p.pc) return p;
+	if (!p) {
+		p = { clientId, name: name || 'Anonymous', pc: null, stream: null, connected: false };
+		state.participants.set(clientId, p);
+	}
+	p.name = name || p.name;
+
 	const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+	p.pc = pc;
 
 	pc.onicecandidate = (event) => {
-		if (event.candidate) {
-			sendSignal('ice', { candidate: event.candidate });
-		}
+		if (event.candidate) signal('ice', { candidate: event.candidate }, clientId);
 	};
-
 	pc.ontrack = (event) => {
-		const [stream] = event.streams;
-		if (stream) attachRemoteStream(stream);
+		if (event.streams && event.streams[0]) attachRemoteStream(clientId, event.streams[0]);
 	};
-
 	pc.onconnectionstatechange = () => {
 		switch (pc.connectionState) {
 			case 'connected':
-				onConnected();
+				p.connected = true;
+				setTileState(clientId, '');
+				maybeStartTimer();
+				setStatusText(t('call.connected', '通话中'));
 				break;
 			case 'failed':
-				failCall('connection_failed');
+				p.connected = false;
+				setTileState(clientId, t('call.tile_failed', '连接中断'));
 				break;
 			case 'disconnected':
-				updateStatusLine(t('call.network_unstable', '网络不稳定…'));
+				p.connected = false;
+				setTileState(clientId, t('call.tile_reconnecting', '重连中…'));
 				break;
 			default:
 				break;
 		}
 	};
 
-	pc.oniceconnectionstatechange = () => {
-		if (pc.iceConnectionState === 'failed') failCall('connection_failed');
-	};
+	if (state.localStream) {
+		state.localStream.getTracks().forEach(track => pc.addTrack(track, state.localStream));
+	}
 
-	return pc;
+	ensureTile(clientId, p.name, false);
+	updateHeader();
+	return p;
+}
+
+function closePeer(clientId) {
+	const p = state.participants.get(clientId);
+	if (p && p.pc) {
+		try {
+			p.pc.ontrack = null;
+			p.pc.onicecandidate = null;
+			p.pc.onconnectionstatechange = null;
+			p.pc.close();
+		} catch (error) { /* ignore */ }
+		p.pc = null;
+	}
+	state.iceQueues.delete(clientId);
+}
+
+function addParticipant(clientId, name) {
+	if (!clientId) return;
+	if (clientId === myId()) return;
+	if (!state.participants.has(clientId)) {
+		state.participants.set(clientId, { clientId, name: name || 'Anonymous', pc: null, stream: null, connected: false });
+	}
+	ensureTile(clientId, name || (state.participants.get(clientId) || {}).name, false);
+}
+
+function removeParticipant(clientId, notify = false) {
+	if (!clientId) return;
+	closePeer(clientId);
+	state.participants.delete(clientId);
+	removeTile(clientId);
+	updateHeader();
+	if (notify && state.isHost) {
+		signal('peer-left', { clientId }, clientId);
+	}
 }
 
 async function acquireMedia(type) {
 	const wantVideo = type === 'video';
 	const constraints = {
-		audio: {
-			echoCancellation: true,
-			noiseSuppression: true,
-			autoGainControl: true
-		},
-		video: wantVideo ? {
-			width: { ideal: 1280 },
-			height: { ideal: 720 },
-			facingMode: 'user'
-		} : false
+		audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+		video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' } : false
 	};
 
 	try {
 		state.localStream = await navigator.mediaDevices.getUserMedia(constraints);
 		return state.localStream;
 	} catch (error) {
-		// 没有摄像头/麦克风时给出可读提示
 		if (wantVideo && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')) {
-			// 视频设备缺失 → 降级为语音
 			state.callType = 'audio';
 			state.localStream = await navigator.mediaDevices.getUserMedia({ audio: constraints.audio, video: false });
 			systemMsg(t('call.video_unavailable_fallback', '未找到摄像头，已切换为语音通话'));
@@ -597,77 +801,70 @@ function handleMediaError(error) {
 	}
 }
 
-function onConnected() {
-	if (state.status === 'active') return;
-	state.status = 'active';
-	state.startedAt = Date.now();
-	updateOverlayMode('active');
-	updateStatusLine(t('call.connected', '通话中'));
-	startTimer();
-}
-
-function startTimer() {
-	clearInterval(state.timerId);
-	state.timerId = setInterval(() => {
-		const timerEl = $id('nc-call-timer');
-		if (timerEl && state.startedAt) {
-			timerEl.textContent = formatDuration(Date.now() - state.startedAt);
-		}
-	}, 1000);
-}
-
-function failCall(reason) {
-	const wasActive = state.status === 'active';
-	sendSignal('end', { reason });
-	cleanupCall();
-	if (!wasActive) {
-		systemMsg(t('call.connection_failed', '通话连接失败'));
-	} else {
-		systemMsg(t('call.connection_lost', '通话中断'));
-	}
-}
-
-function cleanupCall() {
-	clearRingTimer();
-	clearInterval(state.timerId);
-	state.timerId = null;
-
-	if (state.pc) {
-		try {
-			state.pc.ontrack = null;
-			state.pc.onicecandidate = null;
-			state.pc.onconnectionstatechange = null;
-			state.pc.oniceconnectionstatechange = null;
-			state.pc.close();
-		} catch (error) { /* ignore */ }
-		state.pc = null;
-	}
-
+function stopLocalStream() {
 	if (state.localStream) {
 		state.localStream.getTracks().forEach(track => {
 			try { track.stop(); } catch (error) { /* ignore */ }
 		});
 		state.localStream = null;
 	}
-	state.remoteStream = null;
+}
+
+function maybeStartTimer() {
+	if (state.startedAt) return;
+	state.startedAt = Date.now();
+	clearInterval(state.timerId);
+	state.timerId = setInterval(updateTimer, 1000);
+	updateTimer();
+}
+
+function updateTimer() {
+	const el = $id('nc-call-timer');
+	if (el) el.textContent = state.startedAt ? formatDuration(Date.now() - state.startedAt) : '00:00';
+}
+
+/* ------------------------------------------------------------------ */
+/* 清理                                                                */
+/* ------------------------------------------------------------------ */
+
+function cleanupAll() {
+	clearRingTimer();
+	clearJoinTimer();
+	clearInterval(state.timerId);
+	state.timerId = null;
+
+	state.participants.forEach((p) => {
+		if (p.pc) {
+			try {
+				p.pc.ontrack = null;
+				p.pc.onicecandidate = null;
+				p.pc.onconnectionstatechange = null;
+				p.pc.close();
+			} catch (error) { /* ignore */ }
+		}
+	});
+	state.participants.clear();
+	state.iceQueues.clear();
+	stopLocalStream();
+
+	state.tiles.forEach((tile) => tile.el && tile.el.remove());
+	state.tiles.clear();
 
 	state.status = 'idle';
 	state.callType = null;
-	state.callId = null;
-	state.peerId = null;
-	state.peerName = '';
-	state.remoteOffer = null;
-	state.pendingCandidates = [];
+	state.sessionId = null;
+	state.hostId = null;
+	state.hostName = '';
+	state.isHost = false;
+	state.mode = 'direct';
 	state.startedAt = 0;
 	state.muted = false;
 	state.camOff = false;
+	state.incoming = null;
 
 	hideOverlay();
-}
-
-// 静默取消（不发 call-end）：用于静默复位/裁决失败
-function cancelLocalCall() {
-	cleanupCall();
+	updateHeader();
+	updateTimer();
 }
 
 function clearRingTimer() {
@@ -677,155 +874,238 @@ function clearRingTimer() {
 	}
 }
 
+function clearJoinTimer() {
+	if (state.joinTimer) {
+		clearTimeout(state.joinTimer);
+		state.joinTimer = null;
+	}
+}
+
 /* ------------------------------------------------------------------ */
-/* 对外事件 / Public hooks                                             */
+/* 对外事件                                                            */
 /* ------------------------------------------------------------------ */
 
 export function handlePeerLeft(idx, clientId) {
 	if (idx !== activeRoomIndex) return;
-	if (state.peerId && state.peerId === clientId) {
-		const name = state.peerName;
-		cleanupCall();
-		systemMsg(`${name} ${t('call.peer_left_call', '已离开，通话结束')}`);
+
+	if (state.publicInvite && clientId === state.publicInvite.hostId) {
+		clearPublicInvite();
+	}
+
+	if (inCall() && clientId === state.hostId && !state.isHost) {
+		cleanupAll();
+		systemMsg(t('call.host_left', '主持人已结束通话'));
+		return;
+	}
+	if (inCall() && state.participants.has(clientId)) {
+		removeParticipant(clientId);
+		updateHeader();
 	}
 }
 
 export function resetWebRTC() {
-	if (state.status === 'idle') return;
-	if (state.peerId) sendSignal('end', { reason: 'room_switch' });
-	cleanupCall();
+	if (inCall()) {
+		if (state.isHost) {
+			state.participants.forEach((p) => {
+				if (p.clientId !== myId()) signal('end', { reason: 'room_switch' }, p.clientId);
+			});
+			if (state.mode === 'public') broadcast('public-end', {});
+		} else if (state.hostId) {
+			signal('leave', {}, state.hostId);
+		}
+	}
+	if (state.status === 'incoming') {
+		declineInvite('canceled');
+		return;
+	}
+	clearPublicInvite();
+	closePicker();
+	cleanupAll();
 }
 
 /* ------------------------------------------------------------------ */
-/* 界面 / UI                                                           */
+/* 界面：浮层 / 视频宫格                                                */
 /* ------------------------------------------------------------------ */
 
-function showOverlay(mode) {
+function showOverlay(view) {
 	const overlay = $id('nc-call-overlay');
 	if (!overlay) return;
 	overlay.classList.remove('nc-call-hidden');
-	updateOverlayMode(mode);
-	renderStage();
-	renderLocalVideoVisibility();
+	overlay.dataset.view = view;
+
+	const hero = $id('nc-call-incoming-hero');
+	const grid = $id('nc-call-grid');
+	const actions = $id('nc-call-incoming-actions');
+	const controls = $id('nc-call-controls');
+
+	if (hero) hero.classList.toggle('nc-call-hidden', view !== 'incoming');
+	if (grid) grid.classList.toggle('nc-call-hidden', view === 'incoming');
+	if (actions) actions.classList.toggle('nc-call-hidden', view !== 'incoming');
+	if (controls) controls.classList.toggle('nc-call-hidden', view === 'incoming');
+
+	const camBtn = $id('nc-call-cam');
+	if (camBtn) camBtn.classList.toggle('nc-call-hidden', state.callType === 'audio');
+
+	const gridEl = $id('nc-call-grid');
+	if (gridEl) gridEl.classList.toggle('nc-call-audio', state.callType === 'audio');
+
+	updateMuteButton();
+	updateCamButton();
+	updateHeader();
 }
 
 function hideOverlay() {
 	const overlay = $id('nc-call-overlay');
 	if (overlay) overlay.classList.add('nc-call-hidden');
 
-	const remote = $id('nc-call-remote');
-	const local = $id('nc-call-local');
-	if (remote) remote.srcObject = null;
-	if (local) local.srcObject = null;
+	const grid = $id('nc-call-grid');
+	if (grid) grid.innerHTML = '';
 
-	const timerEl = $id('nc-call-timer');
-	if (timerEl) timerEl.textContent = '00:00';
+	const timer = $id('nc-call-timer');
+	if (timer) timer.textContent = '00:00';
+	const status = $id('nc-call-status-line');
+	if (status) status.textContent = '';
+	const name = $id('nc-call-peer-name');
+	if (name) name.textContent = '';
 
-	const statusEl = $id('nc-call-status-line');
-	if (statusEl) statusEl.textContent = '';
+	const heroAvatar = $id('nc-call-incoming-avatar');
+	if (heroAvatar) heroAvatar.innerHTML = '';
+}
 
+function updateHeader() {
 	const nameEl = $id('nc-call-peer-name');
-	if (nameEl) nameEl.textContent = '';
-	const avatarEl = $id('nc-call-peer-avatar');
-	if (avatarEl) avatarEl.innerHTML = '';
+	const titleEl = $id('nc-call-title');
+	const countEl = $id('nc-call-count');
 
-	const placeholderName = $id('nc-call-placeholder-name');
-	if (placeholderName) placeholderName.textContent = '';
-	const placeholderAvatar = $id('nc-call-placeholder-avatar');
-	if (placeholderAvatar) placeholderAvatar.innerHTML = '';
+	const title = state.callType === 'video' ? t('call.video_call', '视频通话') : t('call.audio_call', '语音通话');
+
+	if (state.status === 'incoming') {
+		const inv = state.incoming || {};
+		if (nameEl) nameEl.textContent = inv.hostName || '';
+		if (titleEl) titleEl.textContent = title;
+	} else {
+		const count = state.participants.size;
+		if (nameEl) {
+			nameEl.textContent = state.mode === 'public'
+				? t('call.public_call', '公开通话')
+				: (state.isHost ? t('call.my_call', '我的通话') : (state.hostName || ''));
+		}
+		if (titleEl) titleEl.textContent = title;
+		if (countEl) countEl.textContent = count > 0 ? peopleLabel(count) : '';
+	}
+	if (state.status === 'incoming' && countEl) countEl.textContent = '';
 }
 
-function updateOverlayMode(mode) {
-	const controls = $id('nc-call-controls');
-	const incomingActions = $id('nc-call-incoming-actions');
-
-	if (controls) controls.classList.toggle('nc-call-hidden', mode === 'incoming');
-	if (incomingActions) incomingActions.classList.toggle('nc-call-hidden', mode !== 'incoming');
-
-	const camBtn = $id('nc-call-cam');
-	if (camBtn) camBtn.classList.toggle('nc-call-hidden', state.callType === 'audio');
-
-	const stage = $id('nc-call-stage');
-	if (stage) {
-		stage.classList.toggle('nc-call-audio-mode', state.callType === 'audio');
+function renderIncomingHero(name) {
+	const avatar = $id('nc-call-incoming-avatar');
+	const nameEl = $id('nc-call-incoming-name');
+	const desc = $id('nc-call-incoming-desc');
+	if (avatar) avatar.innerHTML = safeAvatar(name);
+	if (nameEl) nameEl.textContent = name;
+	if (desc) {
+		desc.textContent = state.callType === 'video'
+			? t('call.invite_video_desc', '邀请你加入视频通话')
+			: t('call.invite_audio_desc', '邀请你加入语音通话');
 	}
-
-	const title = $id('nc-call-title');
-	if (title) {
-		title.textContent = state.callType === 'video'
-			? t('call.video_call', '视频通话')
-			: t('call.audio_call', '语音通话');
-	}
-	updateMuteButton();
-	updateCamButton();
-	renderStage();
-	renderLocalVideoVisibility();
 }
 
-function updateStatusLine(text) {
+function setStatusText(text) {
 	const el = $id('nc-call-status-line');
 	if (el) el.textContent = text;
 }
 
-function setStatus(status) {
-	state.status = status;
-	updateOverlayMode(status);
+function renderSelfTile() {
+	if (!myId()) return;
+	ensureTile(myId(), myName() || t('call.me', '我'), true);
 }
 
-function renderPeerInfo() {
-	const nameEl = $id('nc-call-peer-name');
-	const avatarEl = $id('nc-call-peer-avatar');
-	if (nameEl) nameEl.textContent = state.peerName;
-	if (avatarEl) avatarEl.innerHTML = safeAvatar(state.peerName);
-	const placeholderName = $id('nc-call-placeholder-name');
-	if (placeholderName) placeholderName.textContent = state.peerName;
-	const placeholderAvatar = $id('nc-call-placeholder-avatar');
-	if (placeholderAvatar) placeholderAvatar.innerHTML = safeAvatar(state.peerName);
+function ensureTile(clientId, name, isLocal) {
+	let tile = state.tiles.get(clientId);
+	if (tile) {
+		if (name && tile.nameEl && tile.nameEl.textContent !== name) tile.nameEl.textContent = name;
+		return tile;
+	}
+
+	const grid = $id('nc-call-grid');
+	if (!grid) return null;
+
+	const el = document.createElement('div');
+	el.className = 'nc-call-tile' + (isLocal ? ' nc-call-tile-local' : '');
+	el.dataset.peer = clientId;
+	el.innerHTML = `
+		<video autoplay playsinline ${isLocal ? 'muted' : ''}></video>
+		<div class="nc-call-tile-avatar">${safeAvatar(name)}</div>
+		<div class="nc-call-tile-bottom">
+			<span class="nc-call-tile-name"></span>
+			<span class="nc-call-tile-state"></span>
+		</div>`;
+
+	const tileObj = {
+		el,
+		video: el.querySelector('video'),
+		avatar: el.querySelector('.nc-call-tile-avatar'),
+		nameEl: el.querySelector('.nc-call-tile-name'),
+		stateEl: el.querySelector('.nc-call-tile-state'),
+		stream: null,
+		isLocal
+	};
+	tileObj.nameEl.textContent = name || 'Anonymous';
+	state.tiles.set(clientId, tileObj);
+	grid.appendChild(el);
+	updateStageClass();
+	return tileObj;
 }
 
-function attachLocalStream() {
-	const local = $id('nc-call-local');
-	if (local && state.localStream) {
-		local.srcObject = state.localStream;
-		local.muted = true;
-		const played = local.play();
+function removeTile(clientId) {
+	const tile = state.tiles.get(clientId);
+	if (tile && tile.el) tile.el.remove();
+	state.tiles.delete(clientId);
+	updateStageClass();
+}
+
+function setTileState(clientId, text) {
+	const tile = state.tiles.get(clientId);
+	if (tile && tile.stateEl) tile.stateEl.textContent = text || '';
+}
+
+function attachSelfStream() {
+	const tile = ensureTile(myId(), myName() || t('call.me', '我'), true);
+	if (!tile || !state.localStream) return;
+	tile.stream = state.localStream;
+	tile.video.srcObject = state.localStream;
+	tile.video.muted = true;
+	playVideo(tile.video);
+	updateTileVideo(tile);
+}
+
+function attachRemoteStream(clientId, stream) {
+	const p = state.participants.get(clientId);
+	if (p) p.stream = stream;
+	const tile = ensureTile(clientId, (p && p.name) || 'Anonymous', false);
+	if (!tile) return;
+	tile.stream = stream;
+	tile.video.srcObject = stream;
+	playVideo(tile.video);
+	updateTileVideo(tile);
+}
+
+function playVideo(video) {
+	try {
+		const played = video.play();
 		if (played && typeof played.catch === 'function') played.catch(() => {});
-	}
-	renderLocalVideoVisibility();
+	} catch (error) { /* ignore */ }
 }
 
-function attachRemoteStream(stream) {
-	state.remoteStream = stream;
-	const remote = $id('nc-call-remote');
-	const placeholder = $id('nc-call-placeholder');
-	if (remote) {
-		remote.srcObject = stream;
-		const played = remote.play();
-		if (played && typeof played.catch === 'function') played.catch(() => {});
-	}
-	const hasVideo = stream.getVideoTracks().length > 0;
-	if (remote) remote.classList.toggle('nc-call-hidden', !hasVideo);
-	if (placeholder) placeholder.classList.toggle('nc-call-hidden', hasVideo);
+function updateTileVideo(tile) {
+	const hasVideo = !!(tile.stream && tile.stream.getVideoTracks().length > 0);
+	const showVideo = state.callType === 'video' && hasVideo;
+	tile.video.classList.toggle('nc-call-hidden', !showVideo);
+	tile.avatar.classList.toggle('nc-call-hidden', showVideo);
 }
 
-function renderStage() {
-	const remote = $id('nc-call-remote');
-	const placeholder = $id('nc-call-placeholder');
-	if (!remote || !placeholder) return;
-	const hasRemoteVideo = !!(state.remoteStream && state.remoteStream.getVideoTracks().length > 0);
-	remote.classList.toggle('nc-call-hidden', !hasRemoteVideo);
-	placeholder.classList.toggle('nc-call-hidden', hasRemoteVideo);
-}
-
-function renderLocalVideoVisibility() {
-	const local = $id('nc-call-local');
-	if (!local) return;
-	const show = state.callType === 'video' && !state.camOff && !!state.localStream;
-	local.classList.toggle('nc-call-hidden', !show);
-	const placeholder = $id('nc-call-placeholder');
-	if (placeholder && state.callType === 'audio') {
-		placeholder.classList.remove('nc-call-hidden');
-	}
+function updateStageClass() {
+	const grid = $id('nc-call-grid');
+	if (grid) grid.dataset.count = String(state.tiles.size || 0);
 }
 
 function updateMuteButton() {
@@ -846,47 +1126,90 @@ function updateCamButton() {
 
 function toggleMute() {
 	if (!state.localStream) return;
-	const tracks = state.localStream.getAudioTracks();
 	state.muted = !state.muted;
-	tracks.forEach(track => { track.enabled = !state.muted; });
+	state.localStream.getAudioTracks().forEach(track => { track.enabled = !state.muted; });
 	updateMuteButton();
 }
 
 function toggleCam() {
 	if (!state.localStream || state.callType !== 'video') return;
-	const tracks = state.localStream.getVideoTracks();
 	state.camOff = !state.camOff;
-	tracks.forEach(track => { track.enabled = !state.camOff; });
+	state.localStream.getVideoTracks().forEach(track => { track.enabled = !state.camOff; });
 	updateCamButton();
-	renderLocalVideoVisibility();
+	const tile = state.tiles.get(myId());
+	if (tile) updateTileVideo(tile);
 }
 
 /* ------------------------------------------------------------------ */
-/* 初始化 / Bootstrap                                                  */
+/* 公开通话横幅 / 成员多选                                             */
+/* ------------------------------------------------------------------ */
+
+function onPublicInvite(clientId, name, data) {
+	if (inCall() || state.status === 'incoming') return;
+	if (!data.sessionId) return;
+
+	state.publicInvite = {
+		sessionId: data.sessionId,
+		callType: data.callType === 'video' ? 'video' : 'audio',
+		hostId: data.hostId || clientId,
+		hostName: data.hostName || name,
+		count: data.count || 0
+	};
+	if (state.dismissedSession !== data.sessionId) showBanner();
+}
+
+function showBanner() {
+	const info = state.publicInvite;
+	const banner = $id(PUBLIC_BANNER_ID);
+	const text = $id('nc-call-banner-text');
+	const joinBtn = $id('nc-call-banner-join');
+	if (!banner || !info) return;
+
+	if (text) {
+		const typeLabel = info.callType === 'video' ? t('call.video_call', '视频通话') : t('call.audio_call', '语音通话');
+		const count = info.count ? ` · ${peopleLabel(info.count)}` : '';
+		text.textContent = `${info.hostName} ${t('call.banner_suffix', '发起了')}${typeLabel}${count}`;
+	}
+	if (joinBtn) joinBtn.textContent = t('call.join', '加入');
+	banner.classList.remove('nc-call-hidden');
+}
+
+function hideBanner() {
+	const banner = $id(PUBLIC_BANNER_ID);
+	if (banner) banner.classList.add('nc-call-hidden');
+}
+
+function clearPublicInvite() {
+	state.publicInvite = null;
+	hideBanner();
+}
+
+/* ------------------------------------------------------------------ */
+/* 界面骨架 / Bootstrap                                                */
 /* ------------------------------------------------------------------ */
 
 const OVERLAY_HTML = `
 <div id="nc-call-overlay" class="nc-call-overlay nc-call-hidden" role="dialog" aria-modal="true">
 	<div class="nc-call-card">
 		<div class="nc-call-header">
-			<div class="nc-call-peer">
-				<span class="nc-call-peer-avatar" id="nc-call-peer-avatar"></span>
-				<div class="nc-call-peer-meta">
-					<div class="nc-call-peer-name" id="nc-call-peer-name"></div>
-					<div class="nc-call-title" id="nc-call-title"></div>
-					<div class="nc-call-status-line" id="nc-call-status-line"></div>
-				</div>
+			<div class="nc-call-peer-meta">
+				<div class="nc-call-peer-name" id="nc-call-peer-name"></div>
+				<div class="nc-call-title" id="nc-call-title"></div>
+				<div class="nc-call-status-line" id="nc-call-status-line"></div>
 			</div>
-			<div class="nc-call-timer" id="nc-call-timer">00:00</div>
+			<div class="nc-call-meta-right">
+				<span class="nc-call-count" id="nc-call-count"></span>
+				<span class="nc-call-timer" id="nc-call-timer">00:00</span>
+			</div>
 		</div>
 
-		<div class="nc-call-stage" id="nc-call-stage">
-			<video class="nc-call-remote-video" id="nc-call-remote" autoplay playsinline></video>
-			<div class="nc-call-placeholder" id="nc-call-placeholder">
-				<div class="nc-call-placeholder-avatar" id="nc-call-placeholder-avatar"></div>
-				<div class="nc-call-placeholder-name" id="nc-call-placeholder-name"></div>
+		<div class="nc-call-stage">
+			<div class="nc-call-grid" id="nc-call-grid"></div>
+			<div class="nc-call-incoming-hero nc-call-hidden" id="nc-call-incoming-hero">
+				<div class="nc-call-incoming-avatar" id="nc-call-incoming-avatar"></div>
+				<div class="nc-call-incoming-name" id="nc-call-incoming-name"></div>
+				<div class="nc-call-incoming-desc" id="nc-call-incoming-desc"></div>
 			</div>
-			<video class="nc-call-local-video" id="nc-call-local" autoplay playsinline muted></video>
 		</div>
 
 		<div class="nc-call-incoming-actions nc-call-hidden" id="nc-call-incoming-actions">
@@ -927,6 +1250,13 @@ const OVERLAY_HTML = `
 	</div>
 </div>
 
+<div id="nc-call-banner" class="nc-call-banner nc-call-hidden">
+	<span class="nc-call-banner-dot"></span>
+	<span class="nc-call-banner-text" id="nc-call-banner-text"></span>
+	<button type="button" class="nc-call-banner-join" id="nc-call-banner-join">加入</button>
+	<button type="button" class="nc-call-banner-dismiss" id="nc-call-banner-dismiss" aria-label="dismiss">✕</button>
+</div>
+
 <div id="nc-call-picker" class="nc-call-picker nc-call-hidden">
 	<div class="nc-call-picker-backdrop" id="nc-call-picker-backdrop"></div>
 	<div class="nc-call-picker-card" role="dialog" aria-modal="true">
@@ -935,6 +1265,14 @@ const OVERLAY_HTML = `
 			<button type="button" class="nc-call-picker-cancel" id="nc-call-picker-cancel" aria-label="cancel">✕</button>
 		</div>
 		<div class="nc-call-picker-list" id="nc-call-picker-list"></div>
+		<label class="nc-call-public-toggle">
+			<input type="checkbox" id="nc-call-public-check">
+			<span id="nc-call-public-label"></span>
+		</label>
+		<div class="nc-call-picker-footer">
+			<button type="button" class="nc-call-picker-btn secondary" id="nc-call-picker-cancel2"></button>
+			<button type="button" class="nc-call-picker-btn primary" id="nc-call-picker-start" disabled></button>
+		</div>
 	</div>
 </div>
 `;
@@ -959,7 +1297,6 @@ function mountUI() {
 	if ($id('nc-call-overlay')) return;
 	document.body.insertAdjacentHTML('beforeend', OVERLAY_HTML);
 
-	// 呼叫按钮插到发送按钮左边
 	const sendBtn = $('.chat-input-area .send-message-btn') || $('.send-message-btn');
 	if (sendBtn && sendBtn.parentNode) {
 		sendBtn.insertAdjacentHTML('beforebegin', BUTTONS_HTML);
@@ -986,7 +1323,6 @@ function localizeStaticUI() {
 
 	const acceptBtn = $id('nc-call-accept');
 	if (acceptBtn) acceptBtn.lastElementChild.textContent = t('call.accept', '接听');
-
 	const declineBtn = $id('nc-call-decline');
 	if (declineBtn) declineBtn.lastElementChild.textContent = t('call.decline', '拒绝');
 
@@ -995,6 +1331,18 @@ function localizeStaticUI() {
 		hangup.title = t('call.hang_up', '挂断');
 		hangup.setAttribute('aria-label', hangup.title);
 	}
+
+	const bannerJoin = $id('nc-call-banner-join');
+	if (bannerJoin) bannerJoin.textContent = t('call.join', '加入');
+
+	const publicLabel = $id('nc-call-public-label');
+	if (publicLabel) publicLabel.textContent = t('call.public_toggle', '公开：房间内任何人都可以加入');
+
+	const startBtn = $id('nc-call-picker-start');
+	if (startBtn) startBtn.textContent = t('call.start', '开始通话');
+
+	const cancelBtn = $id('nc-call-picker-cancel2');
+	if (cancelBtn) cancelBtn.textContent = t('call.cancel', '取消');
 
 	updateMuteButton();
 	updateCamButton();
@@ -1006,17 +1354,23 @@ function bindUIEvents() {
 		if (el) el.addEventListener('click', handler);
 	};
 
-	bind('nc-call-accept', () => acceptCall());
-	bind('nc-call-decline', () => declineCall('declined'));
-	bind('nc-call-hangup', () => {
-		if (state.status === 'incoming') {
-			declineCall('declined');
-		} else {
-			endCall('hangup');
-		}
-	});
+	bind('nc-call-accept', () => acceptInvite());
+	bind('nc-call-decline', () => declineInvite('declined'));
+	bind('nc-call-hangup', () => endCall('hangup'));
 	bind('nc-call-mute', () => toggleMute());
 	bind('nc-call-cam', () => toggleCam());
+
+	bind('nc-call-banner-join', () => {
+		joinPublic().catch((error) => {
+			console.error('[webrtc] joinPublic failed', error);
+			systemMsg(t('call.join_failed', '加入通话失败，请重试'));
+			cleanupAll();
+		});
+	});
+	bind('nc-call-banner-dismiss', () => {
+		if (state.publicInvite) state.dismissedSession = state.publicInvite.sessionId;
+		hideBanner();
+	});
 
 	const buttons = $id('nc-call-buttons');
 	if (buttons) {
@@ -1031,6 +1385,145 @@ function bindUIEvents() {
 		});
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* 成员多选面板                                                        */
+/* ------------------------------------------------------------------ */
+
+// 两人房间 / 已选中私聊对象时直接呼叫，不弹选择面板
+function quickPlan() {
+	const rd = getRoom();
+	if (!rd) return null;
+	const others = (rd.userList || []).filter(u => u.clientId !== rd.myId);
+	if (rd.privateChatTargetId) {
+		const target = others.find(u => u.clientId === rd.privateChatTargetId);
+		if (target) return { mode: 'direct', targets: [target] };
+	}
+	if (others.length === 1) return { mode: 'direct', targets: [others[0]] };
+	return null;
+}
+
+function pickPlan(type) {
+	return new Promise((resolve) => {
+		const picker = $id('nc-call-picker');
+		const list = $id('nc-call-picker-list');
+		const startBtn = $id('nc-call-picker-start');
+		const publicCheck = $id('nc-call-public-check');
+		if (!picker || !list || !startBtn || !publicCheck) return resolve(null);
+
+		const rd = getRoom();
+		const others = rd ? (rd.userList || []).filter(u => u.clientId !== rd.myId) : [];
+		const selected = new Set();
+		if (rd && rd.privateChatTargetId && others.some(u => u.clientId === rd.privateChatTargetId)) {
+			selected.add(rd.privateChatTargetId);
+		} else if (others.length === 1) {
+			selected.add(others[0].clientId);
+		}
+
+		publicCheck.checked = false;
+		list.innerHTML = '';
+
+		const refresh = () => {
+			const isPublic = publicCheck.checked;
+			list.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+				input.disabled = isPublic;
+			});
+			startBtn.disabled = !(isPublic || selected.size > 0);
+		};
+
+		others.forEach((user) => {
+			const name = peerNameOf(user, 'Anonymous');
+			const row = document.createElement('label');
+			row.className = 'nc-call-picker-item';
+			const input = document.createElement('input');
+			input.type = 'checkbox';
+			input.className = 'nc-call-picker-check';
+			input.dataset.clientId = user.clientId;
+			input.checked = selected.has(user.clientId);
+			input.addEventListener('change', () => {
+				if (input.checked) selected.add(user.clientId);
+				else selected.delete(user.clientId);
+				refresh();
+			});
+			const avatar = document.createElement('span');
+			avatar.className = 'nc-call-picker-avatar';
+			avatar.innerHTML = safeAvatar(name);
+			const label = document.createElement('span');
+			label.className = 'nc-call-picker-name';
+			label.textContent = name;
+			row.appendChild(input);
+			row.appendChild(avatar);
+			row.appendChild(label);
+			list.appendChild(row);
+		});
+
+		if (others.length === 0) {
+			const empty = document.createElement('div');
+			empty.className = 'nc-call-picker-empty';
+			empty.textContent = t('call.no_peer', '房间里没有可邀请的成员');
+			list.appendChild(empty);
+		}
+
+		const title = $id('nc-call-picker-title');
+		if (title) {
+			title.textContent = type === 'video'
+				? t('call.choose_peer_video', '视频通话：选择成员')
+				: t('call.choose_peer_audio', '语音通话：选择成员');
+		}
+
+		state.pickerResolver = (plan) => {
+			publicCheck.removeEventListener('change', onPublicChange);
+			startBtn.removeEventListener('click', onStart);
+			resolve(plan);
+		};
+
+		const onPublicChange = () => refresh();
+		const onStart = () => {
+			const finish = state.pickerResolver;
+			state.pickerResolver = null;
+			closePicker(true);
+			if (!finish) return;
+			if (publicCheck.checked) {
+				finish({ mode: 'public', targets: [] });
+			} else {
+				const targets = others.filter(u => selected.has(u.clientId));
+				finish(targets.length ? { mode: 'direct', targets } : null);
+			}
+		};
+
+		publicCheck.addEventListener('change', onPublicChange);
+		startBtn.addEventListener('click', onStart);
+		const cancel = () => {
+			const finish = state.pickerResolver;
+			state.pickerResolver = null;
+			closePicker(true);
+			if (finish) finish(null);
+		};
+		const cancelBtn = $id('nc-call-picker-cancel2');
+		const closeBtn = $id('nc-call-picker-cancel');
+		const backdrop = $id('nc-call-picker-backdrop');
+		cancelBtn.onclick = cancel;
+		closeBtn.onclick = cancel;
+		backdrop.onclick = cancel;
+
+		refresh();
+		picker.classList.remove('nc-call-hidden');
+	});
+}
+
+function closePicker(skipResolve = false) {
+	const picker = $id('nc-call-picker');
+	if (picker) picker.classList.add('nc-call-hidden');
+	if (!skipResolve && state.pickerResolver) {
+		const finish = state.pickerResolver;
+		state.pickerResolver = null;
+		finish(null);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* 初始化 / Bootstrap                                                  */
+/* ------------------------------------------------------------------ */
 
 export function initWebRTC() {
 	if (state.initialized) return;
@@ -1054,8 +1547,8 @@ export function initWebRTC() {
 	});
 
 	window.addEventListener('languageChange', () => {
-		// 语言切换后重新填充静态文案
 		if ($id('nc-call-overlay')) localizeStaticUI();
+		updateHeader();
 	});
 
 	window.addEventListener('keydown', (event) => {
@@ -1066,16 +1559,23 @@ export function initWebRTC() {
 			return;
 		}
 		if (state.status === 'incoming') {
-			declineCall('declined');
-		} else if (state.status !== 'idle') {
+			declineInvite('declined');
+		} else if (inCall()) {
 			endCall('hangup');
 		}
 	});
 
 	window.addEventListener('beforeunload', () => {
-		if (state.status !== 'idle') {
-			sendSignal('end', { reason: 'unload' });
-			cleanupCall();
+		if (inCall()) {
+			if (state.isHost) {
+				state.participants.forEach((p) => {
+					if (p.clientId !== myId()) signal('end', { reason: 'unload' }, p.clientId);
+				});
+				if (state.mode === 'public') broadcast('public-end', {});
+			} else if (state.hostId) {
+				signal('leave', {}, state.hostId);
+			}
+			cleanupAll();
 		}
 	});
 }
