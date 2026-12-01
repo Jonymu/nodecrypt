@@ -235,7 +235,8 @@ wss.on('connection', (connection) => {
 										true :
 										false
 									);
-								})
+								}),
+								s: member
 							}, client.shared));
 						}
 
@@ -407,7 +408,8 @@ const broadcastMemberList = (channel) => {
 
 				const listObj = {
 					a: 'l',
-					p: filteredMembers
+					p: filteredMembers,
+					s: member
 				};
 
 				const encrypted = encryptMessage(listObj, client.shared);

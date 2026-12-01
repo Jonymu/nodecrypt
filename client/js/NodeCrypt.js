@@ -46,6 +46,7 @@ class NodeCrypt {
 		this.serverShared = null;
 		this.credentials = null;
 		this.connection = null;
+		this.clientId = null;
 		this.reconnect = null;
 		this.ping = null;
 		this.channel = {};
@@ -275,8 +276,10 @@ class NodeCrypt {
 						})
 					}
 				}
+				const selfId = this.isString(serverDecrypted.s) ? serverDecrypted.s : null
+				if (selfId) this.clientId = selfId
 				try {
-					this.callbacks.onClientList(clients)
+					this.callbacks.onClientList(clients, selfId || this.clientId || null)
 				} catch (error) {
 					this.logEvent('onMessage-client-list-callback', error, 'error')
 				}

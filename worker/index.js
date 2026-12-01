@@ -261,7 +261,8 @@ export class ChatRoom {  constructor(state, env) {
                   a: 'l',
                   p: members.filter((value) => {
                     return (value !== member ? true : false);
-                  })
+                  }),
+                  s: member
                 }, client.shared));
               }
             }
@@ -399,7 +400,8 @@ export class ChatRoom {  constructor(state, env) {
             a: 'l',
             p: members.filter((value) => {
               return (value !== member ? true : false);
-            })
+            }),
+            s: member
           };
 
           const encrypted = encryptMessage(messageObj, client.shared);

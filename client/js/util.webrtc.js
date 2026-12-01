@@ -31,6 +31,7 @@ const state = {
 	callType: null,          // audio | video
 	sessionId: null,
 	hostId: null,
+	selfRealId: null,        // 服务器未告知时的真实 clientId（由加入者回传）
 	hostName: '',
 	isHost: false,
 	mode: 'direct',          // direct | public
@@ -62,7 +63,15 @@ function getRoom() {
 
 function myId() {
 	const rd = getRoom();
-	return rd ? rd.myId : null;
+	if (!rd) return null;
+	if (rd.myId) return rd.myId;
+	// 老版本服务器不告诉客户端自己的 clientId，这里用一个本地稳定标识兜底，
+	// 只用于本地区分自己（真正的对端 id 始终来自收到的信令）
+	// Older servers do not report the client's own id, so use a local stable marker.
+	if (!rd.callSelfId) {
+		rd.callSelfId = `self-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+	}
+	return rd.callSelfId;
 }
 
 function myName() {
@@ -149,7 +158,7 @@ function signal(kind, payload = {}, toId = null, sessionId = null) {
 		mode: state.mode,
 		hostId: state.hostId,
 		hostName: state.hostName || myName(),
-		from: rd.myId,
+		from: myId(),
 		name: rd.myUserName || '',
 		payload
 	});
@@ -166,11 +175,17 @@ function broadcast(kind, extra = {}, sessionId = null) {
 		mode: 'public',
 		hostId: state.hostId,
 		hostName: state.hostName || myName(),
-		from: rd.myId,
+		from: myId(),
 		name: rd.myUserName || '',
 		count: state.participants.size,
 		...extra
 	});
+}
+
+// 老版本服务器不告诉客户端自己的 clientId，这时 myId() 返回本地标记
+// Older servers do not report our own clientId, in which case myId() returns a local marker
+function isLocalMarker(id) {
+	return typeof id === 'string' && id.indexOf('self-') === 0;
 }
 
 function canReach(clientId) {
@@ -341,8 +356,8 @@ export async function startCall(type, planArg) {
 
 	state.status = 'connecting';
 	state.callType = type === 'video' ? 'video' : 'audio';
-	state.sessionId = `${rd.myId}-${Date.now()}`;
-	state.hostId = rd.myId;
+	state.sessionId = `${myId()}-${Date.now()}`;
+	state.hostId = myId();
 	state.hostName = myName() || 'Host';
 	state.isHost = true;
 	state.mode = mode;
@@ -391,15 +406,15 @@ function onInvite(clientId, name, data) {
 		signal('decline', { reason: 'busy' }, clientId, data.sessionId);
 		return;
 	}
-	if (!data.sessionId || !data.hostId) return;
+	if (!data.sessionId) return;
 
 	state.status = 'incoming';
 	state.callType = data.callType === 'video' ? 'video' : 'audio';
 	state.sessionId = data.sessionId;
-	state.hostId = data.hostId;
+	state.hostId = clientId || data.hostId;
 	state.hostName = data.hostName || name;
 	state.mode = data.mode || 'direct';
-	state.incoming = { sessionId: data.sessionId, callType: state.callType, hostId: data.hostId, hostName: state.hostName, mode: state.mode };
+	state.incoming = { sessionId: data.sessionId, callType: state.callType, hostId: state.hostId, hostName: state.hostName, mode: state.mode };
 
 	showOverlay('incoming');
 	renderIncomingHero(name);
@@ -453,7 +468,7 @@ async function acceptInvite() {
 	attachSelfStream();
 	setStatusText(t('call.joining', '正在加入…'));
 
-	if (!signal('join', {}, inv.hostId)) {
+	if (!signal('join', { hostIdHint: inv.hostId }, inv.hostId, inv.sessionId)) {
 		systemMsg(t('call.join_failed', '加入通话失败，请重试'));
 		cleanupAll();
 		return;
@@ -512,7 +527,7 @@ async function joinPublic() {
 	attachSelfStream();
 	setStatusText(t('call.joining', '正在加入…'));
 
-	if (!signal('join', {}, info.hostId)) {
+	if (!signal('join', { hostIdHint: info.hostId }, info.hostId, info.sessionId)) {
 		systemMsg(t('call.join_failed', '加入通话失败，请重试'));
 		cleanupAll();
 		return;
@@ -542,9 +557,19 @@ function onJoinRequest(clientId, name, data) {
 	}
 
 	addParticipant(clientId, name);
+
+	// 老版本服务器上我们不知道自己的 clientId，加入者会把真实的 id 传过来
+	// On older servers we do not know our own clientId; the joiner reports the real one
+	const hint = data.payload && data.payload.hostIdHint;
+	if (isLocalMarker(state.hostId) && typeof hint === 'string' && /^[a-f0-9]{8,64}$/i.test(hint)) {
+		state.hostId = hint;
+		state.selfRealId = hint;
+	}
+
 	const others = [];
 	state.participants.forEach((p) => {
-		if (p.clientId !== clientId) others.push({ clientId: p.clientId, name: p.name });
+		if (p.clientId === clientId) return;
+		others.push({ clientId: p.self ? (state.selfRealId || p.clientId) : p.clientId, name: p.name });
 	});
 
 	// 名单里排除加入者自己，包含主持人与已有成员
@@ -567,8 +592,10 @@ function onJoinRequest(clientId, name, data) {
 }
 
 function onRoster(clientId, data) {
-	if (data.hostId !== clientId) return;
+	// 会话 id 才是唯一标识；hostId 在旧服务器上可能只是发起方的本地标记
+	// The session id identifies the call; hostId may be a local marker on older servers
 	if (data.sessionId && data.sessionId !== state.sessionId) return;
+	if (!data.sessionId && data.hostId !== clientId) return;
 	clearJoinTimer();
 
 	const payload = data.payload || {};
@@ -854,6 +881,7 @@ function cleanupAll() {
 	state.callType = null;
 	state.sessionId = null;
 	state.hostId = null;
+	state.selfRealId = null;
 	state.hostName = '';
 	state.isHost = false;
 	state.mode = 'direct';
@@ -1151,7 +1179,7 @@ function onPublicInvite(clientId, name, data) {
 	state.publicInvite = {
 		sessionId: data.sessionId,
 		callType: data.callType === 'video' ? 'video' : 'audio',
-		hostId: data.hostId || clientId,
+		hostId: clientId || data.hostId,
 		hostName: data.hostName || name,
 		count: data.count || 0
 	};

@@ -158,7 +158,9 @@ export function handleClientList(idx, list, selfId) {
 	list.forEach(u => {
 		rd.userMap[u.clientId] = u
 	});
-	rd.myId = selfId;
+	// 服务器会在成员名单里带上自己的 clientId；老版本服务器没有，就保留已知值
+	// The server includes our own clientId with the member list; keep the known value on older servers
+	rd.myId = selfId || rd.myId || null;
 	if (activeRoomIndex === idx) {
 		renderUserList(false);
 		renderMainHeader()

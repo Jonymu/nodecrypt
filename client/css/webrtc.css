@@ -30,6 +30,10 @@
 	gap: 4px;
 	flex: 0 0 auto;
 	margin: 0 2px 0 0;
+	/* 输入行的内边距会溢出到按钮上方，抬高层级保证可点击 */
+	/* The input row overflows its wrapper by its inner padding; keep the buttons on top */
+	position: relative;
+	z-index: 4;
 }
 
 .nc-call-start-btn {
@@ -696,6 +700,26 @@
 
 	.chat-input-area {
 		gap: 4px;
+	}
+
+	/* 窄屏下让输入行收进输入框，避免它盖住通话按钮 */
+	/* On narrow screens keep the input row inside the pill so it cannot cover the call buttons */
+	.chat-input-area .chat-input-wrapper {
+		align-items: stretch;
+	}
+
+	.chat-input-area .chat-input-wrapper > .new-message-wrapper {
+		min-width: 0;
+		box-sizing: border-box;
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+
+	/* 允许输入容器收缩到输入框宽度，避免再向外溢出 */
+	/* Let the input container shrink to the pill width instead of overflowing it */
+	.chat-input-area .new-message-wrapper > .input-message-container,
+	.chat-input-area .input-message-container > * {
+		min-width: 0;
 	}
 
 	.nc-call-buttons {

@@ -65,6 +65,12 @@ Reset: `localStorage.removeItem('nodecrypt_ice_servers')`.
 
 > Group calls use a mesh topology, so upstream bandwidth grows with the number of participants — keep it to 4-6 people. Call events are not persisted as chat history, only a system notice is appended.
 
+### Troubleshooting: the other side gets no incoming call
+
+- Call invites are point-to-point encrypted messages, so both sides must already be securely connected (each sees the other in the room).
+- Deploy `worker/index.js` together with the frontend (`npm run deploy`): the new server tells every client its own id with the member list, which the invite needs to carry the correct host information. A client-only update still works (the client falls back automatically), but keeping both in sync is recommended.
+- If either side is still on an old page, reload it so the new code is loaded.
+
 ## 🔐 Zero-Knowledge Architecture Design
 
 ### Core Principles
