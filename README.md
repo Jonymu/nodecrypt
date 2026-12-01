@@ -32,9 +32,57 @@ NodeCrypt 是一个真正的端到端加密聊天系统，实现完全的零知�
 - **公开通话**：未参与者在聊天界面看到悬浮横幅，显示发起人和当前人数，可一键加入或关闭。
 - **主持人**：第一个发起者；主持人挂断/退出会结束整场通话，其他成员挂断只是离开。
 - **信令**：SDP / ICE 走 NodeCrypt 已有的端到端加密通道，点名邀请点对点直发，公开邀请走房间加密广播，服务端和其他房间成员都看不到。
-- **媒体**：WebRTC DTLS-SRTP P2P mesh，不经过服务器；新加入者向名单中每个人发 offer，已有成员只应答，避免多人同时呼叫冲突。
+- **媒体**：2 人直连是 DTLS-SRTP P2P；**3 人以上自动切到 SFU 中转**（见下一节），每人上行固定 1 路。
 - **界面**：视频宫格、静音、摄像头开关、挂断、人数与计时；移动端全屏适配（含刘海安全区）。
 - 需要 **HTTPS 或 localhost**（浏览器要求安全上下文才能使用 `getUserMedia`）。
+
+### 3 人以上：SFU 中转 + SFrame 端到端加密
+
+mesh 的代价是上行随人数线性增长（6 人 ≈ 5 路上行）。所以**3 人起自动切换到 SFU**：
+
+| 人数 | 传输方式 | 你的上行 |
+|---|---|---|
+| 2 | P2P 直连（mesh） | 1 路 |
+| 3–6 | SFU 中转 | 1 路（固定） |
+
+切换由主持人触发，其他成员自动跟随；画面不中断（只是短暂显示“切换到服务器中转…”）。
+
+**但 SFU 会终止 DTLS-SRTP 看到明文**，这违背零知识定位。所以媒体帧在浏览器侧先加密：
+
+- 用 `Insertable Streams` 拿到编码后的视频/音频帧，在打包之前做 **AES-256-GCM** 加密（SFrame），SFU 只能看到密文，只有接收方浏览器能解开。
+- 密钥**不经过网络**：`HKDF-SHA256(房间密码 + 发布者ID + 轨道名 + 轮次)`，双方各自本地派生。服务器和 SFU 都拿不到房间密码，也就拿不到密钥。
+- 每帧带 8 字节头（keyId + 计数器）作为 GCM 附加认证数据，头部被改造也会解密失败；接收端有 128 帧滑动重放窗口（容忍乱序，拒绝重放）。
+- 每帧开销 24 字节（8 头 + 16 tag），视频可忽略，语音 20ms 一帧约 +10%。
+
+#### 启用 SFU（Cloudflare Realtime）
+
+1. 在 Cloudflare 控制台创建 **Realtime** 应用，拿到 App ID / App Secret。
+2. 设置两个 secret（App Secret 只在服务端，前端永远拿不到）：
+
+```bash
+wrangler secret put CF_REALTIME_APP_ID
+wrangler secret put CF_REALTIME_APP_SECRET
+```
+
+3. 重新部署：`npm run deploy`。
+
+浏览器只访问本项目的 `/api/sfu/*`，Worker（`worker/sfu.js`）再带 App Secret 转发到 `rtc.live.cloudflare.com`。媒体本身不经过 Worker（它是 HTTP 服务，不处理 UDP 媒体），只走浏览器 ↔ Cloudflare 边缘。
+
+#### 自动回退
+
+以下情况会自动退回 mesh，通话不中断（只是上行变大），并在聊天里提示一次：
+
+- 没有配置上面两个 secret（`/api/sfu/*` 返回 501）
+- Cloudflare 返回错误、网络不通
+- 有成员用不支持 `Insertable Streams` 的浏览器（Firefox 较早版本、Safari）
+- 本机不是 HTTPS 安全上下文
+
+#### 兼容性与限制
+
+- SFrame 依赖 `RTCRtpSender/RTCRtpReceiver.createEncodedStreams()`：**Chrome / Edge / Android Chrome 可用**；Firefox、Safari 走回退（mesh）。
+- SFU 不重编码，只转发 RTP 载荷，所以加密不影响多路分发；但也意味着**不具备服务端转码/录制能力**。
+- 上行省了，**下行仍是 N−1 路**（要看所有人）。
+- 真实 Cloudflare 边缘链路需要你配置好 secret 后实测一次；本地开发服务器没有 SFU，必定走回退。
 
 ### 跨对称 NAT：配置 TURN
 

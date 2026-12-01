@@ -1,4 +1,5 @@
 import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, isObject, getTime } from './utils.js';
+import { handleSfu } from './sfu.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -10,6 +11,11 @@ export default {
       const id = env.CHAT_ROOM.idFromName('chat-room');
       const stub = env.CHAT_ROOM.get(id);
       return stub.fetch(request);
+    }
+
+    // SFU 代理：只转发 SFU 控制面（SDP/会话），媒体不经过 Worker
+    if (url.pathname.startsWith('/api/sfu/')) {
+      return handleSfu(request, env, url);
     }
 
     // 处理API请求

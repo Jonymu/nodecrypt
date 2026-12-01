@@ -3,7 +3,10 @@
 //
 // 设计要点 / Design notes:
 // - 信令全程走 NodeCrypt 已有的端到端加密通道：邀请/加入用点对点直发，公开通话用房间广播
-// - 媒体是浏览器之间的 P2P mesh（人数上限 MAX_PARTICIPANTS），服务端只中继加密信令
+// - 2 人通话是浏览器之间的 P2P mesh（DTLS-SRTP 本身端到端）
+// - 3 人以上自动切到 SFU 中转：每人只上行 1 路，媒体帧用 SFrame 端到端加密（见 sframe.js），
+//   SFU 只转发密文，服务器与 SFU 都看不到内容
+// - 服务端只中继加密信令；SFU 不可用/浏览器不支持时自动回退 mesh
 // - 群通话：发起者多选成员定向邀请，或勾选“公开”让房间内任何人从横幅加入
 // - 新加入者向名单中每个已在线成员发 offer，已在线成员只应答——避免多人同时呼叫的 offer 冲突
 // - 接听/加入前不申请麦克风摄像头，用户确认后才 getUserMedia
@@ -14,12 +17,15 @@ import { createAvatarSVG } from './util.avatar.js';
 import { escapeHTML } from './util.string.js';
 import { $, $id } from './util.dom.js';
 import { t } from './util.i18n.js';
+import { deriveFrameKey, encryptSender, decryptReceiver, sframeSupported } from './sframe.js';
+import { SfuConnection } from './sfu.js';
 
 const SIGNAL_TYPE = 'webrtc-signal';
 const MAX_PARTICIPANTS = 6;
 const RING_TIMEOUT_MS = 60000;   // 被邀请方等待接听
 const JOIN_TIMEOUT_MS = 15000;   // 加入者等待房主名单
 const PUBLIC_BANNER_ID = 'nc-call-banner';
+const SFU_MIN_PARTICIPANTS = 3;   // 3 人起才值得切换到 SFU（2 人直连最省）
 
 const DEFAULT_ICE_SERVERS = [
 	{ urls: 'stun:stun.cloudflare.com:3478' },
@@ -50,7 +56,20 @@ const state = {
 	picking: false,
 	pickerResolver: null,
 	iceQueues: new Map(),
-	initialized: false
+	initialized: false,
+
+	// 传输层 / transport
+	transport: 'mesh',       // mesh | sfu
+	sfu: null,               // SfuConnection
+	sfuSessionId: null,
+	sfuEpoch: 0,
+	sfuFailed: false,        // 本次通话是否已经回退过（避免反复重试）
+	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[], epoch }
+	subscribedTo: new Set(), // 已订阅的 clientId
+	sfuCtx: new Map(),       // ctxKey -> ctx | Promise<ctx>
+	sfuPeers: new Map(),     // clientId -> 是否支持 SFrame/SFU
+	remoteStreams: new Map(),// clientId -> MediaStream（SFU 下音视频分开到达，需要合并）
+	roomSecret: null
 };
 
 /* ------------------------------------------------------------------ */
@@ -160,6 +179,7 @@ function signal(kind, payload = {}, toId = null, sessionId = null) {
 		hostName: state.hostName || myName(),
 		from: myId(),
 		name: rd.myUserName || '',
+		sfu: sframeSupported(),
 		payload
 	});
 }
@@ -177,6 +197,7 @@ function broadcast(kind, extra = {}, sessionId = null) {
 		hostName: state.hostName || myName(),
 		from: myId(),
 		name: rd.myUserName || '',
+		sfu: sframeSupported(),
 		count: state.participants.size,
 		...extra
 	});
@@ -202,6 +223,8 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 
 	const name = data.name || userName || clientId;
 	const payload = data.payload || {};
+	// 每条信令都带能力位，用来判断能否整体切到 SFU
+	if (data.from) state.sfuPeers.set(data.from, data.sfu === true);
 
 	switch (data.kind) {
 		case 'invite':
@@ -232,12 +255,17 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 			return onFull(clientId);
 		case 'end':
 			return onEndNotice(clientId, payload);
+		case 'sfu-start':
+			return onSfuStart(clientId, data);
+		case 'sfu-pub':
+			return onSfuPublication(clientId, name, data);
 		default:
 			return;
 	}
 }
 
 async function onOffer(clientId, name, data) {
+	if (state.transport === 'sfu') return;   // 已切到 SFU，不再接受点对点 offer
 	if (!inCall() || (data.sessionId && data.sessionId !== state.sessionId)) {
 		signal('decline', { reason: 'busy' }, clientId, data.sessionId);
 		return;
@@ -557,6 +585,7 @@ function onJoinRequest(clientId, name, data) {
 	}
 
 	addParticipant(clientId, name);
+	state.sfuPeers.set(clientId, data.sfu === true);
 
 	// 老版本服务器上我们不知道自己的 clientId，加入者会把真实的 id 传过来
 	// On older servers we do not know our own clientId; the joiner reports the real one
@@ -569,7 +598,11 @@ function onJoinRequest(clientId, name, data) {
 	const others = [];
 	state.participants.forEach((p) => {
 		if (p.clientId === clientId) return;
-		others.push({ clientId: p.self ? (state.selfRealId || p.clientId) : p.clientId, name: p.name });
+		others.push({
+			clientId: p.self ? (state.selfRealId || p.clientId) : p.clientId,
+			name: p.name,
+			sfu: state.sfuPeers.get(p.clientId) === true
+		});
 	});
 
 	// 名单里排除加入者自己，包含主持人与已有成员
@@ -589,6 +622,16 @@ function onJoinRequest(clientId, name, data) {
 	updateHeader();
 	setStatusText(t('call.connected', '通话中'));
 	if (state.mode === 'public') broadcast('public-invite');
+
+	// 已经在 SFU 模式下：让新加入者一起切过来，并把我们的发布告诉他
+	if (state.transport === 'sfu') {
+		signal('sfu-start', { epoch: state.sfuEpoch }, clientId);
+		if (state.sfuSessionId) {
+			signal('sfu-pub', { sfuSessionId: state.sfuSessionId, tracks: publishedTrackNames(), epoch: state.sfuEpoch }, clientId);
+		}
+	} else {
+		maybeUpgradeToSfu();
+	}
 }
 
 function onRoster(clientId, data) {
@@ -603,8 +646,10 @@ function onRoster(clientId, data) {
 	peers.forEach((peer) => {
 		if (!peer || !peer.clientId || peer.clientId === myId()) return;
 		if (!state.participants.has(peer.clientId)) addParticipant(peer.clientId, peer.name);
-		connectTo(peer.clientId, peer.name);
+		state.sfuPeers.set(peer.clientId, peer.sfu === true);
+		if (state.transport !== 'sfu') connectTo(peer.clientId, peer.name);
 	});
+	maybeUpgradeToSfu();
 
 	setStatusText(peers.length > 0 ? t('call.connecting', '连接中…') : t('call.connected', '通话中'));
 }
@@ -615,7 +660,9 @@ function onPeerJoined(clientId, name, payload) {
 	const joinedId = (payload && payload.clientId) || clientId;
 	if (!joinedId || joinedId === myId()) return;
 	if (!state.participants.has(joinedId)) addParticipant(joinedId, (payload && payload.name) || name);
+	if (payload && typeof payload.sfu === 'boolean') state.sfuPeers.set(joinedId, payload.sfu);
 	updateHeader();
+	maybeUpgradeToSfu();
 }
 
 async function connectTo(clientId, name) {
@@ -628,6 +675,280 @@ async function connectTo(clientId, name) {
 		signal('offer', { sdp: { type: offer.type, sdp: offer.sdp } }, clientId);
 	} catch (error) {
 		console.error('[webrtc] createOffer failed', error);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* SFU 传输层（3 人以上，上行只有 1 路）                                */
+/*                                                                     */
+/* 媒体帧在浏览器侧用 SFrame 加密后才交给 SFU，SFU 只转发密文；         */
+/* 密钥由房间密码 + 发布者 + 轨道名本地派生，全程不经过网络。           */
+/* ------------------------------------------------------------------ */
+
+function roomSecret() {
+	const rd = getRoom();
+	return (rd && rd.password) || state.roomSecret || '';
+}
+
+function ctxKey(clientId, trackName, epoch) {
+	return `${clientId}:${trackName}:${epoch}`;
+}
+
+// 派生（并发去重）：已派生好的直接同步拿得到，ontrack 里必须能同步挂解密
+function ensureCtx(clientId, trackName, epoch) {
+	const key = ctxKey(clientId, trackName, epoch);
+	const cached = state.sfuCtx.get(key);
+	if (cached && cached.key) return Promise.resolve(cached);
+	if (cached && typeof cached.then === 'function') return cached;
+	const promise = deriveFrameKey({ secret: roomSecret(), senderId: `${clientId}:${trackName}`, epoch })
+		.then((ctx) => {
+			state.sfuCtx.set(key, ctx);
+			return ctx;
+		})
+		.catch((error) => {
+			state.sfuCtx.delete(key);
+			throw error;
+		});
+	state.sfuCtx.set(key, promise);
+	return promise;
+}
+
+function publishedTrackNames() {
+	const names = [];
+	if (state.localStream) {
+		state.localStream.getTracks().forEach((track) => {
+			names.push(track.kind === 'video' ? 'camera' : 'microphone');
+		});
+	}
+	return names;
+}
+
+// 是否满足整体切换条件：3 人以上、本机支持、所有人支持、之前没失败过
+function sfuWorthSwitching() {
+	if (state.transport === 'sfu' || state.sfuFailed) return false;
+	if (!state.isHost) return false;
+	if (state.participants.size < SFU_MIN_PARTICIPANTS) return false;
+	if (!sframeSupported()) return false;
+	if (!roomSecret()) return false;
+	let everyone = true;
+	state.sfuPeers.forEach((capable, cid) => {
+		if (cid === myId()) return;
+		if (!capable) everyone = false;
+	});
+	return everyone;
+}
+
+function maybeUpgradeToSfu() {
+	if (!inCall() || !sfuWorthSwitching()) return;
+	const others = Array.from(state.participants.keys()).filter((id) => id !== myId());
+	if (others.length < SFU_MIN_PARTICIPANTS - 1) return;
+	others.forEach((cid) => signal('sfu-start', { epoch: Date.now() }, cid));
+	beginSfu();
+}
+
+async function beginSfu() {
+	if (state.transport === 'sfu' || !inCall()) return;
+	if (!sframeSupported()) return;
+	state.transport = 'sfu';
+	state.sfuEpoch = Date.now();
+	state.subscribedTo.clear();
+	state.publications.clear();
+	state.sfuCtx.clear();
+	state.remoteStreams.clear();
+
+	// 断开点对点直连（保留参与者、画面元素和计时器）
+	Array.from(state.participants.keys()).forEach((cid) => {
+		if (cid === myId()) return;
+		const p = state.participants.get(cid);
+		if (p && p.pc) closePeer(cid);
+	});
+	setStatusText(t('call.sfu_switching', '切换到服务器中转…'));
+
+	const epoch = state.sfuEpoch;
+	const selfId = myId();
+	try {
+		const conn = new SfuConnection({
+			iceServers: getIceServers(),
+			onTrack: handleSfuTrack,
+			onStateChange: (connState) => {
+				if (connState === 'failed' && state.transport === 'sfu') fallbackToMesh('connection_failed');
+			},
+			onError: (error) => console.warn('[sfu]', error)
+		});
+		state.sfu = conn;
+		if (state.localStream && state.localStream.getTracks().length > 0) {
+			// 先把两把密钥派生好，publish 时必须能同步挂加密
+			await ensureCtx(selfId, 'camera', epoch);
+			await ensureCtx(selfId, 'microphone', epoch);
+			if (!inCall() || state.transport !== 'sfu') return;
+			await conn.publish(state.localStream, {
+				prepareSender: (sender, track, trackName) => {
+					const ctx = state.sfuCtx.get(ctxKey(selfId, trackName, epoch));
+					if (ctx && ctx.key) {
+						encryptSender(sender, ctx, { onError: (error) => console.warn('[sfu] encrypt', error) });
+					}
+				}
+			});
+		} else {
+			await conn.open();
+		}
+		state.sfuSessionId = conn.sessionId;
+		announcePublication();
+		subscribePending();
+		setStatusText(t('call.sfu_active', '服务器中转（端到端加密）'));
+	} catch (error) {
+		console.warn('[sfu] begin failed', error);
+		fallbackToMesh(error && error.code);
+	}
+}
+
+function announcePublication(targetId = null) {
+	if (!state.sfuSessionId) return;
+	const payload = {
+		sfuSessionId: state.sfuSessionId,
+		tracks: publishedTrackNames(),
+		epoch: state.sfuEpoch
+	};
+	if (targetId) {
+		signal('sfu-pub', payload, targetId);
+		return;
+	}
+	Array.from(state.participants.keys()).forEach((cid) => {
+		if (cid === myId()) return;
+		signal('sfu-pub', payload, cid);
+	});
+}
+
+function onSfuStart(clientId, data) {
+	if (!inCall()) return;
+	if (state.transport === 'sfu') {
+		// 已经在 SFU 里：把我们的发布信息补给对方
+		announcePublication(clientId);
+		return;
+	}
+	beginSfu();
+}
+
+function onSfuPublication(clientId, name, data) {
+	if (!inCall() || state.transport !== 'sfu') return;
+	const payload = data.payload || {};
+	if (!payload.sfuSessionId) return;
+	const tracks = Array.isArray(payload.tracks) ? payload.tracks.filter(Boolean) : [];
+	if (tracks.length === 0) return;
+	const epoch = payload.epoch || state.sfuEpoch;
+	state.publications.set(clientId, {
+		clientId,
+		name: name || 'Anonymous',
+		sfuSessionId: payload.sfuSessionId,
+		tracks,
+		epoch
+	});
+	if (!state.participants.has(clientId)) addParticipant(clientId, name);
+	// 先派生解密密钥，再订阅：ontrack 里必须能同步拿到 ctx
+	Promise.all(tracks.map((trackName) => ensureCtx(clientId, trackName, epoch)))
+		.then(() => subscribePending())
+		.catch((error) => console.warn('[sfu] derive key failed', error));
+	updateHeader();
+}
+
+async function subscribePending() {
+	if (!state.sfu || !state.sfu.sessionId || state.transport !== 'sfu' || !inCall()) return;
+	const entries = [];
+	state.publications.forEach((pub) => {
+		if (state.subscribedTo.has(pub.clientId)) return;
+		pub.tracks.forEach((trackName) => {
+			entries.push({ clientId: pub.clientId, sessionId: pub.sfuSessionId, trackName });
+		});
+	});
+	if (entries.length === 0) return;
+	try {
+		await state.sfu.subscribe(entries);
+		entries.forEach((entry) => state.subscribedTo.add(entry.clientId));
+		maybeStartTimer();
+	} catch (error) {
+		console.warn('[sfu] subscribe failed', error);
+	}
+}
+
+function attachSfuTrack(clientId, track) {
+	let stream = state.remoteStreams.get(clientId);
+	if (!stream) {
+		stream = new MediaStream();
+		state.remoteStreams.set(clientId, stream);
+	}
+	if (!stream.getTracks().some((item) => item.id === track.id)) stream.addTrack(track);
+	attachRemoteStream(clientId, stream);
+}
+
+function handleSfuTrack(event) {
+	if (state.transport !== 'sfu' || !inCall()) return;
+	const clientId = event.clientId;
+	if (!clientId || clientId === myId()) return;
+	const pub = state.publications.get(clientId);
+	const epoch = pub ? pub.epoch : state.sfuEpoch;
+	const trackName = event.trackName || 'camera';
+	const ctx = state.sfuCtx.get(ctxKey(clientId, trackName, epoch));
+
+	// 找到这条 track 对应的 receiver：必须在 ontrack 里同步挂解密
+	if (state.sfu && state.sfu.pc && event.mid) {
+		const transceiver = state.sfu.pc.getTransceivers().find((item) => item.mid === event.mid);
+		const receiver = transceiver && transceiver.receiver;
+		if (receiver && ctx && ctx.key) {
+			try {
+				decryptReceiver(receiver, ctx, {
+					onKeyMissing: () => { if (pub) setTileState(clientId, t('call.tile_connecting', '连接中…')); }
+				});
+			} catch (error) {
+				console.warn('[sfu] attach decrypt failed', error);
+			}
+		} else if (receiver && !ctx) {
+			console.warn('[sfu] decrypt context not ready for', clientId, trackName);
+		}
+	}
+	attachSfuTrack(clientId, event.track);
+	if (pub && pub.name && state.participants.has(clientId)) {
+		setTileState(clientId, '');
+	}
+}
+
+function forgetPublication(clientId) {
+	state.publications.delete(clientId);
+	state.subscribedTo.delete(clientId);
+	const stream = state.remoteStreams.get(clientId);
+	if (stream) {
+		stream.getTracks().forEach((track) => { try { track.stop(); } catch (error) { /* ignore */ } });
+		state.remoteStreams.delete(clientId);
+	}
+	Array.from(state.sfuCtx.keys()).forEach((key) => {
+		if (key.indexOf(clientId + ':') === 0) state.sfuCtx.delete(key);
+	});
+}
+
+function teardownSfu() {
+	const conn = state.sfu;
+	state.sfu = null;
+	state.sfuSessionId = null;
+	state.publications.clear();
+	state.subscribedTo.clear();
+	state.sfuCtx.clear();
+	state.remoteStreams.clear();
+	if (conn) conn.close().catch(() => {});
+}
+
+// 回退：SFU 不可用时退回点对点，功能不停，只是上行变大
+function fallbackToMesh(reason) {
+	if (state.transport !== 'sfu') return;
+	teardownSfu();
+	state.transport = 'mesh';
+	state.sfuFailed = true;
+	systemMsg(t('call.sfu_fallback', '服务器中转不可用，已切换为点对点直连（上行会变大）'));
+	if (reason) console.warn('[sfu] fallback:', reason);
+	// 只让主持人重建，避免双方同时 offer
+	if (state.isHost) {
+		state.participants.forEach((p, cid) => {
+			if (cid === myId()) return;
+			connectTo(cid, p.name);
+		});
 	}
 }
 
@@ -659,6 +980,7 @@ export function endCall(reason = 'ended') {
 function onLeaveNotice(clientId, data) {
 	if (!state.isHost) return;
 	if (data.sessionId && data.sessionId !== state.sessionId) return;
+	if (state.transport === 'sfu') forgetPublication(clientId);
 	removeParticipant(clientId, false);
 	state.participants.forEach((p) => {
 		if (p.clientId !== myId() && p.clientId !== clientId) {
@@ -672,6 +994,7 @@ function onLeaveNotice(clientId, data) {
 function onPeerLeftNotice(payload) {
 	const leftId = payload && payload.clientId;
 	if (!leftId) return;
+	if (state.transport === 'sfu') forgetPublication(leftId);
 	removeParticipant(leftId, false);
 	updateHeader();
 }
@@ -872,6 +1195,11 @@ function cleanupAll() {
 	});
 	state.participants.clear();
 	state.iceQueues.clear();
+	teardownSfu();
+	state.transport = 'mesh';
+	state.sfuFailed = false;
+	state.sfuPeers.clear();
+	state.sfuEpoch = 0;
 	stopLocalStream();
 
 	state.tiles.forEach((tile) => tile.el && tile.el.remove());

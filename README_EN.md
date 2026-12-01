@@ -46,9 +46,57 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **Open calls**: non-participants see a floating banner with the host and participant count and can join or dismiss it at any time.
 - **Host**: the person who starts the call; when the host hangs up the whole call ends, while other members just leave.
 - **Signaling**: SDP / ICE travel through NodeCrypt's existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
-- **Media**: WebRTC DTLS-SRTP peer-to-peer mesh, never through the server. A new joiner offers to every member on the roster and existing members only answer, which avoids multi-party offer collisions.
+- **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
+
+### 3+ participants: SFU relay with SFrame end-to-end encryption
+
+Mesh upload grows with the participant count (6 people ≈ 5 upstream streams), so the call **automatically switches to an SFU from the third participant**:
+
+| Participants | Transport | Your upload |
+|---|---|---|
+| 2 | P2P mesh | 1 stream |
+| 3–6 | SFU relay | 1 stream (fixed) |
+
+The host triggers the switch and everyone follows; video keeps playing (the status line briefly shows "switching to server relay").
+
+**An SFU terminates DTLS-SRTP and would see plaintext**, which breaks the zero-knowledge model. Media frames are therefore encrypted in the browser before packetization:
+
+- `Insertable Streams` exposes the encoded video/audio frames; they are encrypted with **AES-256-GCM** (SFrame) before they reach the packetizer. The SFU only forwards ciphertext.
+- Keys never travel over the network: `HKDF-SHA256(room password + publisher id + track name + epoch)`, derived independently on both sides. Neither the server nor the SFU ever learns the room password.
+- Every frame carries an 8-byte header (key id + counter) used as GCM additional authenticated data, so tampering with it fails decryption. Receivers keep a 128-frame sliding replay window (tolerates reordering, rejects replays).
+- Overhead is 24 bytes per frame (8-byte header + 16-byte tag) — negligible for video, roughly +10% for 20 ms audio frames.
+
+#### Enabling the SFU (Cloudflare Realtime)
+
+1. Create a **Realtime** application in the Cloudflare dashboard and note its App ID / App Secret.
+2. Store both as secrets (the App Secret stays server-side; it never reaches the browser):
+
+```bash
+wrangler secret put CF_REALTIME_APP_ID
+wrangler secret put CF_REALTIME_APP_SECRET
+```
+
+3. Deploy again: `npm run deploy`.
+
+The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker (an HTTP service cannot handle UDP media) — it flows between the browser and the Cloudflare edge.
+
+#### Automatic fallback
+
+In all of these cases the call falls back to mesh without dropping (only the upload grows) and prints one system message:
+
+- the two secrets above are not configured (`/api/sfu/*` returns 501)
+- Cloudflare returns an error or the network fails
+- any participant's browser lacks `Insertable Streams` support
+- the page is not a secure context
+
+#### Compatibility and limits
+
+- SFrame requires `RTCRtpSender/RTCRtpReceiver.createEncodedStreams()`: available in **Chrome / Edge / Android Chrome**; Firefox and Safari take the mesh fallback.
+- The SFU does not transcode, it only forwards RTP payloads, which is exactly why encryption does not interfere with distribution — and why no server-side recording is possible.
+- Upload is saved; **download is still N−1 streams** (you still receive everyone).
+- The real Cloudflare edge path needs one live test after you configure the secrets; the local dev server has no SFU, so it always takes the fallback.
 
 ### TURN for symmetric NAT
 
