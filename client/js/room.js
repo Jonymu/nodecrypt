@@ -47,6 +47,7 @@ export function getNewRoomData() {
 // 切换到指定索引的房间
 export function switchRoom(index) {
 	if (index < 0 || index >= roomsData.length) return;
+	window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-room-switch'));
 	activeRoomIndex = index;
 	const rd = roomsData[index];
 	if (typeof rd.unreadCount === 'number') rd.unreadCount = 0;
@@ -215,6 +216,9 @@ export function handleClientLeft(idx, clientId) {
 			updateChatInputStyle()
 		}
 	}
+	window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-peer-left', {
+		detail: { idx, clientId }
+	}));
 	const user = rd.userMap[clientId];
 	const name = user ? (user.userName || user.username || user.name || 'Anonymous') : 'Anonymous';
 	const msg = `${name} ${t('system.left', 'left the conversation')}`;
@@ -236,6 +240,20 @@ export function handleClientLeft(idx, clientId) {
 export function handleClientMessage(idx, msg) {
 	const newRd = roomsData[idx];
 	if (!newRd) return;
+
+	// WebRTC 通话信令不进入聊天记录，直接转交通话模块
+	// Call signaling is relayed to the WebRTC module instead of the chat history
+	if (msg.type === 'webrtc-signal') {
+		window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-signal', {
+			detail: {
+				idx,
+				clientId: msg.clientId,
+				userName: msg.userName,
+				data: msg.data
+			}
+		}));
+		return;
+	}
 
 	// Prevent processing own messages unless it's a private message sent to oneself
 	if (msg.clientId === newRd.myId && msg.userName === newRd.myUserName && !msg.type.includes('_private')) {
@@ -357,6 +375,7 @@ export function togglePrivateChat(targetId, targetName) {
 // Exit the current room
 // 退出当前房间
 export function exitRoom() {
+	window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-room-switch'));
 	if (activeRoomIndex >= 0 && roomsData[activeRoomIndex]) {
 		const chatInst = roomsData[activeRoomIndex].chat;
 		if (chatInst && typeof chatInst.destruct === 'function') {

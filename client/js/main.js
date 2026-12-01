@@ -32,6 +32,12 @@ import {
 } from './util.settings.js';
 import { t, updateStaticTexts } from './util.i18n.js';
 
+// 从 util.webrtc.js 中导入语音/视频通话功能
+// Import voice & video call feature from util.webrtc.js
+import {
+	initWebRTC
+} from './util.webrtc.js';
+
 // 从 util.theme.js 中导入主题功能函数
 // Import theme functions from util.theme.js
 import {
@@ -144,6 +150,10 @@ window.addEventListener('DOMContentLoaded', () => {
 	// initSettings();
 	// updateStaticTexts(); // 在初始化设置后更新静态文本 / Update static texts after initializing settings
 	initTheme(); // 初始化主题 / Initialize theme
+
+	// 初始化 WebRTC 语音/视频通话（按钮、来电界面、事件绑定）
+	// Initialize WebRTC voice/video calling (buttons, call UI, event wiring)
+	initWebRTC();
 	
 	const settingsBtn = $id('settings-btn'); // 设置按钮 / Settings button
 	if (settingsBtn) {

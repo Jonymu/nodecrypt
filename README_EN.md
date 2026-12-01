@@ -37,6 +37,32 @@ NodeCrypt is a truly end-to-end encrypted chat system that implements a complete
 - **Communication**: Real-time bidirectional WebSocket communication
 - **Build**: Vite modern build tool
 
+## 📞 Voice / Video Calls
+
+Two new buttons next to the message input: **Voice call** and **Video call** (WebRTC).
+
+- **Who to call**: if you are in a private chat with someone, that user is called directly; in a two-member room the other member is called directly; in a larger room a member picker appears.
+- **Signaling**: SDP / ICE are sent point-to-point through NodeCrypt's existing end-to-end encrypted channel. Other members cannot see them and the server cannot decrypt them.
+- **Media**: audio/video flows peer-to-peer with WebRTC DTLS-SRTP and never touches the server; the server only relays encrypted signaling.
+- **Answering**: the callee sees an incoming-call card (with vibration) and media permissions are requested only after pressing Accept — never automatically.
+- **Controls**: mute, camera on/off, hang up, plus a call timer.
+- Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
+
+### TURN for symmetric NAT
+
+Only public STUN servers are configured by default; two peers behind symmetric NAT or strict firewalls may fail to connect. Configure your own TURN server from the browser console (stored in localStorage, refresh afterwards):
+
+```js
+localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'turn:your-turn.example.com:3478', username: 'user', credential: 'pass' }
+]));
+```
+
+Reset: `localStorage.removeItem('nodecrypt_ice_servers')`.
+
+> Calls are 1:1; multiple calls in one room do not interfere. Call events are not persisted as chat history — only a system notice is appended to the chat area.
+
 ## 🔐 Zero-Knowledge Architecture Design
 
 ### Core Principles

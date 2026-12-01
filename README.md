@@ -23,6 +23,32 @@ NodeCrypt 是一个真正的端到端加密聊天系统，实现完全的零知�
 - **通信**：WebSocket 实时双向通信
 - **构建**：Vite 现代化构建工具
 
+## 📞 语音 / 视频通话
+
+输入框左侧新增两个按钮：**语音通话**、**视频通话**（WebRTC）。
+
+- **呼叫对象**：已在私聊某人时直接呼叫他；房间里只有两个人时直接呼叫；多人房间会弹出成员选择器，点选后呼叫。
+- **信令**：SDP / ICE 通过 NodeCrypt 已有的端到端加密通道点对点直发，其他成员收不到，服务端也无法解密。
+- **媒体**：音视频流走 WebRTC 的 DTLS-SRTP 点对点传输，不经过服务器；服务器只中继加密信令。
+- **接听**：被叫方先看到来电卡片与振动提示，点“接听”后才申请麦克风/摄像头权限，不会自动开麦。
+- **控制**：静音、开关摄像头、挂断；通话中会显示计时。
+- 需要 **HTTPS 或 localhost**（浏览器要求安全上下文才能使用 `getUserMedia`）。
+
+### 跨对称 NAT：配置 TURN
+
+默认只带公共 STUN，双方都在对称 NAT/严格防火墙后可能连不上。可以在浏览器控制台配置自己的 TURN（写入 localStorage 后刷新）：
+
+```js
+localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'turn:your-turn.example.com:3478', username: 'user', credential: 'pass' }
+]));
+```
+
+清空配置：`localStorage.removeItem('nodecrypt_ice_servers')`。
+
+> 说明：通话是 1 对 1 的，房间内多组通话互不影响；通话记录不会写入聊天历史，只在聊天区留一条系统提示。
+
 ## 🔐 零知识架构设计
 
 ### 核心原则

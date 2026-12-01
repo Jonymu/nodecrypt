@@ -66,6 +66,7 @@ class NodeCrypt {
 		this.disconnect = this.disconnect.bind(this);
 		this.sendMessage = this.sendMessage.bind(this);
 		this.sendChannelMessage = this.sendChannelMessage.bind(this);
+		this.sendDirectMessage = this.sendDirectMessage.bind(this);
 		this.encryptServerMessage = this.encryptServerMessage.bind(this);
 		this.decryptServerMessage = this.decryptServerMessage.bind(this);
 		this.encryptClientMessage = this.encryptClientMessage.bind(this);
@@ -513,6 +514,32 @@ class NodeCrypt {
 			}
 		}
 		return (false)
+	}
+
+	// Send an end-to-end encrypted message to one specific client
+	// 向指定客户端发送端到端加密消息（点对点，不广播给其他成员）
+	sendDirectMessage(clientId, type, data) {
+		if (!this.serverShared || !clientId) return false;
+		try {
+			const target = this.channel[clientId];
+			if (!target || !target.shared || !target.username) return false;
+			const payload = this.encryptClientMessage({
+				a: 'm',
+				t: type,
+				d: data
+			}, target.shared);
+			if (!payload) return false;
+			const message = this.encryptServerMessage({
+				a: 'c',
+				p: payload,
+				c: clientId
+			}, this.serverShared);
+			if (!message) return false;
+			return this.sendMessage(message);
+		} catch (error) {
+			this.logEvent('sendDirectMessage', error, 'error');
+			return false;
+		}
 	}
 
 	// Encrypt a message for the server
