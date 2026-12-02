@@ -81,6 +81,15 @@ function compactText(msg) {
 		if (text.length > MAX_TEXT_CHARS) return { text: text.slice(0, MAX_TEXT_CHARS) + '…', msgType: type };
 		return { text, msgType: type };
 	}
+	// 语音 / 音频：只留时长或文件名，音频数据本身太大
+	if (text && typeof text === 'object' && Array.isArray(text.audios) && text.audios.length) {
+		if (text.voice) {
+			const secs = Math.round(Number(text.duration) || 0);
+			const label = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+			return { text: '[语音 ' + label + ']', msgType: 'text' };
+		}
+		return { text: '[音频] ' + (text.name || ''), msgType: 'text' };
+	}
 	// 图片消息：有缩略图就存缩略图，历史里还是能看见内容
 	if (Array.isArray(msg.thumbs) && msg.thumbs.length) {
 		const caption = text && typeof text === 'object' && typeof text.text === 'string' ? text.text : '';

@@ -19,7 +19,7 @@ The cryptographic protocol and the three-layer key design come from upstream —
 - **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
-- **Rich messages**: images, GIFs (kept animated) and short videos play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
+- **Rich messages**: images, GIFs (kept animated), short videos, voice messages and audio files all play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
 - **Message actions**: recall (quotes of it turn into "message recalled"), quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
 - **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
 - **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded; opening a room from history shows the local copy without connecting.

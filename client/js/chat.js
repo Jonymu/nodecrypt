@@ -103,6 +103,78 @@ function imageContent(text) {
 	return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
 }
 
+function fmtTime(seconds) {
+	const total = Math.max(0, Math.round(seconds || 0));
+	return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+}
+
+// 语音消息 / 音频文件：气泡里做一个简单的播放器
+// Voice messages and audio files get a compact player inside the bubble
+function audioContent(text) {
+	let list = [];
+	let name = '';
+	let duration = 0;
+	let voice = false;
+	if (text && typeof text === 'object') {
+		if (Array.isArray(text.audios)) list = text.audios;
+		name = typeof text.name === 'string' ? text.name : '';
+		duration = Number(text.duration) || 0;
+		voice = !!text.voice;
+	} else if (typeof text === 'string' && text) {
+		list = [text];
+	}
+	const title = voice ? t('voice.title', '语音消息') : (name || t('voice.audio_file', '音频文件'));
+	return list.map((src) => {
+		if (typeof src !== 'string') return '';
+		if (!/^data:audio\/|^data:video\/webm|^blob:|^https?:\/\//i.test(src)) return '';
+		const safe = escapeHTML(src).replace(/javascript:/gi, '');
+		return `
+			<div class="bubble-audio${voice ? ' is-voice' : ''}" data-duration="${duration}">
+				<button type="button" class="audio-play" aria-label="${t('voice.play', '播放')}">
+					<svg class="icon-play" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+					<svg class="icon-pause" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+				</button>
+				<span class="audio-body">
+					<span class="audio-title">${escapeHTML(title)}</span>
+					<span class="audio-track"><span class="audio-fill"></span></span>
+				</span>
+				<span class="audio-time">${duration ? fmtTime(duration) : '0:00'}</span>
+				<audio preload="metadata" src="${safe}"></audio>
+			</div>`;
+	}).join('');
+}
+
+// 播放器交互：一次绑定，进度条和按钮状态跟着走
+// Player wiring: bind once, keep the progress bar and button state in sync
+function hydrateAudio(root) {
+	if (!root || !root.querySelectorAll) return;
+	root.querySelectorAll('.bubble-audio').forEach((wrap) => {
+		if (wrap.dataset.ready) return;
+		wrap.dataset.ready = '1';
+		const audio = wrap.querySelector('audio');
+		if (!audio) return;
+		const fill = wrap.querySelector('.audio-fill');
+		const timeEl = wrap.querySelector('.audio-time');
+		const total = Number(wrap.dataset.duration) || 0;
+		const render = () => {
+			const d = isFinite(audio.duration) && audio.duration ? audio.duration : total;
+			const cur = audio.currentTime || 0;
+			if (fill) fill.style.width = d ? Math.min(100, (cur / d) * 100) + '%' : '0%';
+			if (timeEl) timeEl.textContent = fmtTime(audio.paused ? (d || total) : cur);
+		};
+		audio.addEventListener('timeupdate', render);
+		audio.addEventListener('loadedmetadata', render);
+		audio.addEventListener('play', render);
+		audio.addEventListener('pause', render);
+		audio.addEventListener('ended', () => {
+			wrap.classList.remove('is-playing');
+			audio.currentTime = 0;
+			render();
+		});
+		render();
+	});
+}
+
 // 视频：用浏览器的原生播放器，发出去就能直接点开看
 // Video: the native player, playable straight from the bubble
 function videoContent(text) {
@@ -140,8 +212,10 @@ function buildBubble(opts) {
 
 	const isImageBubble = msgType === 'image' || msgType === 'image_private' || msgType === 'image_thumb';
 	const isVideoBubble = msgType === 'video' || msgType === 'video_private';
+	const isAudioBubble = msgType === 'audio' || msgType === 'audio_private';
 	if (isImageBubble) className += msgType === 'image_thumb' ? ' media-bubble thumb-bubble' : ' media-bubble';
 	if (isVideoBubble) className += ' media-bubble';
+	if (isAudioBubble) className += ' audio-bubble';
 
 	let contentHtml = '';
 	if (meta && meta.recalled) {
@@ -150,6 +224,8 @@ function buildBubble(opts) {
 		contentHtml = imageContent(text);
 	} else if (isVideoBubble) {
 		contentHtml = videoContent(text);
+	} else if (isAudioBubble) {
+		contentHtml = audioContent(text);
 	} else if (msgType === 'file' || msgType === 'file_private') {
 		contentHtml = renderFileMessage(text, isMe);
 	} else {
@@ -299,6 +375,7 @@ export function addMsg(text, isHistory = false, msgType = 'text', timestamp = nu
 	chatArea.appendChild(div);
 	afterAppend(chatArea, isHistory);
 	wirePreview(div.querySelector('.bubble-content'), text, msgType, mid || meta.mid, isHistory, meta.preview);
+	hydrateAudio(div);
 	if (!isHistory && (msgType === 'image' || msgType === 'image_private')) attachThumbs(mid, text);
 	return div;
 }
@@ -337,6 +414,7 @@ export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, 
 	chatArea.appendChild(bubbleWrap);
 	afterAppend(chatArea, isHistory);
 	wirePreview(bubble.querySelector('.bubble-content'), msg, msgType, meta.mid, isHistory, meta.preview);
+	hydrateAudio(bubbleWrap);
 	if (!isHistory && (msgType === 'image' || msgType === 'image_private')) attachThumbs(meta.mid, msg);
 	return bubbleWrap;
 }
@@ -574,6 +652,27 @@ export function setupMessageActions() {
 	on(chatArea, 'pointercancel', cancelPress);
 	on(chatArea, 'scroll', updateScrollButton);
 	window.addEventListener('resize', updateScrollButton);
+
+	// 播放 / 暂停语音和音频：同时只放一条
+	// Play/pause voice and audio messages, one at a time
+	on(chatArea, 'click', (event) => {
+		const btn = event.target.closest('.audio-play');
+		if (!btn) return;
+		const wrap = btn.closest('.bubble-audio');
+		const audio = wrap && wrap.querySelector('audio');
+		if (!audio) return;
+		if (audio.paused) {
+			chatArea.querySelectorAll('.bubble-audio audio').forEach((other) => {
+				if (other !== audio) other.pause();
+			});
+			const played = audio.play();
+			if (played && typeof played.catch === 'function') played.catch(() => {});
+			wrap.classList.add('is-playing');
+		} else {
+			audio.pause();
+			wrap.classList.remove('is-playing');
+		}
+	});
 
 	// 点引用块跳到原消息（找不到就忽略）
 	on(chatArea, 'click', (event) => {

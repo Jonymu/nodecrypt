@@ -7,6 +7,7 @@ import {
 	splitMediaFiles,
 	imageToInline,
 	videoToInline,
+	audioToInline,
 	MAX_INLINE_VIDEO,
 	isVideoFile
 } from './util.media.js';
@@ -389,15 +390,21 @@ async function handleFilesUpload(files, onSend) {
 	// Images, small videos and GIFs go inline so they are viewable right away
 	const { media, rest } = await splitMediaFiles(files);
 	if (media.length) {
-		for (const kind of ['image', 'video']) {
+		for (const kind of ['image', 'video', 'audio']) {
 			const list = media.filter((item) => item.kind === kind);
 			if (!list.length) continue;
 			const items = [];
+			let name = '';
 			for (const item of list) {
-				const dataUrl = kind === 'image' ? await imageToInline(item.file) : await videoToInline(item.file);
-				if (dataUrl) items.push(dataUrl);
+				const dataUrl = kind === 'image'
+					? await imageToInline(item.file)
+					: (kind === 'video' ? await videoToInline(item.file) : await audioToInline(item.file));
+				if (dataUrl) {
+					items.push(dataUrl);
+					if (kind === 'audio') name = item.file.name || '';
+				}
 			}
-			if (items.length) onSend({ inline: { kind, items } });
+			if (items.length) onSend({ inline: { kind, items, name } });
 		}
 		// 超大的视频退回到分片传输
 		const bigVideo = files.find((file) => isVideoFile(file) && file.size > MAX_INLINE_VIDEO);

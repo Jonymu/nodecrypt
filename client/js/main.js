@@ -72,6 +72,8 @@ import {
 	autoGrowInput         // 自动调整输入框高度 / Auto adjust input height
 } from './chat.js';
 
+import { setupVoiceRecorder } from './util.voice.js';
+
 // 输入区：引用条与 @ 提醒
 import {
 	setupComposer,
@@ -157,6 +159,12 @@ window.addEventListener('DOMContentLoaded', () => {
 	setupMoreBtnMenu();
 	setupImagePreview();	setupEmojiPicker();
 	setupComposer();	setupMessageActions();
+	// 语音消息：录完直接作为内联音频消息发出去
+	setupVoiceRecorder(({ dataUrl, duration }) => {
+		const rd = roomsData[activeRoomIndex];
+		if (!rd || !rd.chat) return;
+		sendInlineMedia(rd, { kind: 'audio', items: [dataUrl], duration, voice: true });
+	});
 	// 由于我们已经在DOM加载前预先初始化了语言设置，这里不需要重复初始化
 	// initSettings();
 	// updateStaticTexts(); // 在初始化设置后更新静态文本 / Update static texts after initializing settings
@@ -314,8 +322,18 @@ window.addEventListener('DOMContentLoaded', () => {
 	// 内联媒体消息（图片 / 视频）
 	// Inline media message (image / video)
 	function sendInlineMedia(rd, inline) {
-		const kind = inline.kind === 'video' ? 'video' : 'image';
-		const content = kind === 'video' ? { text: '', videos: inline.items } : { text: '', images: inline.items };
+		const kind = inline.kind === 'video' || inline.kind === 'audio' ? inline.kind : 'image';
+		let content;
+		if (kind === 'video') content = { text: '', videos: inline.items };
+		else if (kind === 'audio') {
+			content = {
+				text: '',
+				audios: inline.items,
+				duration: inline.duration || 0,
+				voice: !!inline.voice,
+				name: inline.name || ''
+			};
+		} else content = { text: '', images: inline.items };
 		const mid = newMessageId();
 		const meta = { mid };
 		if (rd.privateChatTargetId) {

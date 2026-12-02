@@ -7,6 +7,7 @@ import { processImage } from './util.image.js';
 // Inline caps: base64 adds ~1/3 and the WebSocket message limit is 8 MB
 export const MAX_INLINE_IMAGE = 8 * 1024 * 1024;
 export const MAX_INLINE_VIDEO = 3 * 1024 * 1024;
+export const MAX_INLINE_AUDIO = 5 * 1024 * 1024;
 
 export function isImageFile(file) {
 	return !!(file && /^image\//i.test(file.type || ''));
@@ -14,6 +15,10 @@ export function isImageFile(file) {
 
 export function isVideoFile(file) {
 	return !!(file && /^video\//i.test(file.type || ''));
+}
+
+export function isAudioFile(file) {
+	return !!(file && /^audio\//i.test(file.type || ''));
 }
 
 export function isGifFile(file) {
@@ -57,6 +62,15 @@ export async function videoToInline(file) {
 	return dataUrl || null;
 }
 
+// 音频文件（mp3 / m4a / wav …）也直接内联，气泡里带播放器
+// Audio files also go inline with a player in the bubble
+export async function audioToInline(file) {
+	if (!isAudioFile(file)) return null;
+	if (file.size > MAX_INLINE_AUDIO) return null;
+	const dataUrl = await readAsDataURL(file).catch(() => '');
+	return dataUrl || null;
+}
+
 // 返回 { media: [...], rest: [...] }：媒体走内联，其余仍走原来的分片传输
 // Media goes inline; everything else keeps the existing chunked transfer
 export async function splitMediaFiles(files) {
@@ -69,6 +83,10 @@ export async function splitMediaFiles(files) {
 		}
 		if (isVideoFile(file) && file.size <= MAX_INLINE_VIDEO) {
 			media.push({ kind: 'video', file });
+			continue;
+		}
+		if (isAudioFile(file) && file.size <= MAX_INLINE_AUDIO) {
+			media.push({ kind: 'audio', file });
 			continue;
 		}
 		rest.push(file);
