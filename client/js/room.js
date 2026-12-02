@@ -164,6 +164,12 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	}
 	roomsData.push(newRd);
 	const idx = roomsData.length - 1;
+	// 先把状态挂上，但界面仍然停在登录页：验证通过后才切到聊天
+	// Keep the UI on the login screen until the room is verified
+	newRd.verifying = true;
+	newRd.joinSettled = false;
+	newRd.joinModal = modal || null;
+	newRd.onResult = typeof onResult === 'function' ? onResult : null;
 	switchRoom(idx);
 	const sidebarUsername = $id('sidebar-username');
 	if (sidebarUsername) sidebarUsername.textContent = userName;
@@ -172,31 +178,19 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	const callbacks = {
 		onServerClosed: () => {
 			setStatus('Node connection closed');
-			if (onResult && !closed) {
-				closed = true;
-				onResult(false)
+			const rd = roomsData[idx];
+			// 还没验证通过就断了：留在登录页并提示
+			if (rd && !rd.joinSettled) {
+				finishJoin(idx, false, t('ui.connect_failed', '连接失败，检查一下房间名或网络'));
 			}
-		},		onServerSecured: () => {
-			// 进入聊天后必须摘掉登录页的居中布局，否则 body 还是 column + center，
-			// 聊天界面会被当成一个 flex item 上下居中：输入区一变高，整页就往上跳，
-			// 底下留出一条空白
-			// Drop the login-page centering, otherwise the chat container is a
-			// vertically centred flex item and any composer height change shifts it
-			document.body.classList.remove('login-page');
-			if (modal) modal.remove();
-			// 不管从哪个入口进来，只要连上了就必须显示聊天界面
-			// Whichever entry point was used, show the chat once connected
-			const loginContainer = $id('login-container');
-			const chatContainer = $id('chat-container');
-			if (chatContainer && (!loginContainer || getComputedStyle(loginContainer).display !== 'none')) {
-				if (loginContainer) loginContainer.style.display = 'none';
-				chatContainer.style.display = '';
-			}
-			if (onResult && !closed) {
-				closed = true;
-				onResult(true)
-			}
-			addSystemMsg(t('system.secured', 'connection secured'), false, null, true)
+		},
+		onServerSecured: () => {
+			// 连上了：只标记进入验证阶段，等握手/重名/密码都确认后再进房间
+			// Connected: verify before showing the chat
+			const rd = roomsData[idx];
+			if (rd) rd.serverSecured = true;
+			setJoinStatus(t('ui.verifying', '正在验证房间…'));
+			validateJoin(idx);
 		},
 		onClientSecured: (user) => handleClientSecured(idx, user),
 		onClientList: (list, selfId, pendingIds) => handleClientList(idx, list, selfId, pendingIds),
@@ -208,6 +202,85 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	chatInst.setCredentials(userName, roomName, password, getCustomAvatar(userName));
 	chatInst.connect();
 	roomsData[idx].chat = chatInst
+}
+
+// 登录按钮/弹窗上的状态文字
+// Status text shown on the login button while verifying
+function setJoinStatus(text) {
+	document.querySelectorAll('#login-form .login-btn, #login-form-modal .login-btn').forEach((btn) => {
+		if (btn) btn.innerText = text;
+	});
+}
+
+// 验证通过 → 进房间；验证失败 → 断开并留在登录页
+// Verified -> enter; failed -> disconnect and stay on the login screen
+function finishJoin(idx, ok, errorText) {
+	const rd = roomsData[idx];
+	if (!rd || rd.joinSettled) return;
+	rd.joinSettled = true;
+	rd.verifying = false;
+	if (rd.guardTimer) {
+		clearTimeout(rd.guardTimer);
+		rd.guardTimer = null;
+	}
+	const loginContainer = $id('login-container');
+	const chatContainer = $id('chat-container');
+	const btn = document.querySelector('#login-form .login-btn, #login-form-modal .login-btn');
+
+	if (ok) {
+		if (rd.joinModal) rd.joinModal.remove();
+		rd.joinModal = null;
+		if (loginContainer) loginContainer.style.display = 'none';
+		if (chatContainer) chatContainer.style.display = '';
+		document.body.classList.remove('login-page');
+		if (btn) btn.innerText = t('ui.enter', '确定');
+		addSystemMsg(t('system.secured', 'connection secured'), false, null, true);
+		if (rd.onResult) rd.onResult(true);
+		return;
+	}
+
+	// 失败：断开这个连接，把房间从列表里去掉
+	try {
+		if (rd.chat && typeof rd.chat.destruct === 'function') rd.chat.destruct();
+		else if (rd.chat && typeof rd.chat.disconnect === 'function') rd.chat.disconnect();
+	} catch (error) { /* ignore */ }
+	rd.chat = null;
+	roomsData.splice(idx, 1);
+	if (rd.joinModal) rd.joinModal.remove();
+	showToast(errorText || t('ui.wrong_password', '密码错误'));
+	if (btn) btn.innerText = t('ui.enter', '确定');
+	if (roomsData.length) {
+		// 还有别的房间开着：回到那个房间
+		switchRoom(0);
+		return;
+	}
+	if (chatContainer) chatContainer.style.display = 'none';
+	if (loginContainer) loginContainer.style.display = '';
+	document.body.classList.add('login-page');
+	activeRoomIndex = -1;
+	const userNameInput = $id('userName');
+	if (userNameInput) userNameInput.focus();
+	if (rd.onResult) rd.onResult(false, errorText);
+}
+
+// 进入条件：密码握手成功（或有成员已是同密码）且昵称不重复
+// Enter only when the password handshake succeeded and the name is free
+function validateJoin(idx) {
+	const rd = roomsData[idx];
+	if (!rd || rd.joinSettled || !rd.serverSecured) return;
+	const pending = (rd.pendingIds || []).length;
+	const secured = (rd.userList || []).length;
+	if (secured > 0) {
+		const clash = findNameClash(rd);
+		if (clash) {
+			finishJoin(idx, false, t('ui.name_taken', '这个昵称已经被占用了，换一个吧'));
+			return;
+		}
+		finishJoin(idx, true);
+		return;
+	}
+	// 列表拿到了、房间里确实没人：直接进
+	if (!pending && rd.gotList) finishJoin(idx, true);
 }
 
 // 同一个房间里昵称必须唯一：后进来的人让位，免得两个人互相叫错
@@ -283,14 +356,12 @@ function startPasswordGuard(idx) {
 		const current = roomsData[idx];
 		if (!current || current.leavingClash) return;
 		const pending = current.pendingIds || [];
-		const first = current.firstListPeers || new Set();
 		const paired = (current.userList || []).length;
 		if (!pending.length || paired > 0) return;
-		// 只有“进房时对方就已在房间里”的那个人才可能是密码不对的一方
-		// Only the side whose peers were there before joining concluded can be wrong
-		const allWereThereBefore = pending.every((id) => first.has(id));
-		if (allWereThereBefore) {
-			leaveWithError(idx, t('ui.wrong_password', '密码错误'));
+		// 房间里有人，一个都握不上手 = 密码不对：还没进房间，直接挡在登录页
+		// Peers in the room but no handshake: wrong password, stay on login
+		if (current.verifying && !current.joinSettled) {
+			finishJoin(idx, false, t('ui.wrong_password', '密码错误'));
 		}
 	}, 5000);
 }
@@ -345,6 +416,7 @@ export function handleClientList(idx, list, selfId, pendingIds) {
 	const rd = roomsData[idx];
 	if (!rd) return;
 	if (Array.isArray(pendingIds)) {
+		rd.gotList = true;
 		rd.pendingPeers = pendingIds.length;
 		rd.pendingIds = pendingIds.slice();
 		// 第一份列表里的人 = 我们来之前就在房间里的人
@@ -366,11 +438,9 @@ export function handleClientList(idx, list, selfId, pendingIds) {
 	// 服务器会在成员名单里带上自己的 clientId；老版本服务器没有，就保留已知值
 	// The server includes our own clientId with the member list; keep the known value on older servers
 	rd.myId = selfId || rd.myId || null;
-	// 先按“这是不是第一份列表”判断重名，再标记已经收到过列表
-	// Decide on the clash while we still know it is the first list
-	checkNameClash(idx);
-	if (rd.leavingClash) return;
 	rd.firstListDone = true;
+	validateJoin(idx);
+	if (rd.joinSettled && roomsData[idx] !== rd) return;
 	if (activeRoomIndex === idx) {
 		renderUserList(false);
 		renderMainHeader()
@@ -400,14 +470,13 @@ export function handleClientSecured(idx, user) {
 		renderUserList(false);
 		renderMainHeader()
 	}
-	checkNameClash(idx);
-	if (rd.leavingClash) return;
-	// 至少有一个成员握手成功：密码是对的
-	if (rd.guardTimer && !(rd.passwordGuardPassed)) {
-		rd.passwordGuardPassed = true;
+	// 至少有一个成员握手成功：密码是对的，接着验证昵称
+	if (rd.guardTimer) {
 		clearTimeout(rd.guardTimer);
 		rd.guardTimer = null;
 	}
+	validateJoin(idx);
+	if (rd.joinSettled && roomsData[idx] !== rd) return;
 	if (!rd.isInitialized) {
 		return
 	}

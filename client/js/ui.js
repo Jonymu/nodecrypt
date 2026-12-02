@@ -409,16 +409,23 @@ export function setupMoreBtnMenu() {
 
 // Prevent space and special character input
 // 禁止输入空格和特殊字符
-export function preventSpaceInput(input) {
+export function preventSpaceInput(input, allowSymbols = false) {
 	if (!input) return;
+	// 密码框要允许符号（强密码），只挡空格；房间名/昵称保持严格
+	// Password fields allow symbols (strong passwords); names stay strict
+	const banned = allowSymbols ? /\s/g : /[\s\p{P}\p{S}]/gu;
 	input.addEventListener('keydown', function(e) {
-		if (e.key === ' ' || (/[\u0000-\u007f]/.test(e.key) && /[\p{P}\p{S}]/u.test(e.key) && e.key !== "'")) {
+		if (e.key === ' ') {
+			e.preventDefault();
+			return;
+		}
+		if (!allowSymbols && /[\u0000-\u007f]/.test(e.key) && /[\p{P}\p{S}]/u.test(e.key) && e.key !== "'") {
 			e.preventDefault()
 		}
 	});
 	input.addEventListener('input', function(e) {
-		input.value = input.value.replace(/[\s\p{P}\p{S}]/gu, function(match) {
-			return match === "'" ? "'" : ''
+		input.value = input.value.replace(banned, function(match) {
+			return match === "'" ? "'" : '';
 		})
 	})
 }
@@ -495,9 +502,15 @@ export function generateLoginForm(isModal = false) {
 			<input id="roomName${idPrefix}" type="text" required minlength="1" maxlength="15" placeholder="">
 			<label for="roomName${idPrefix}" class="floating-label">${t('ui.node_name', 'Room Name')}</label>
 		</div>
-		<div class="input-group">
+		<div class="input-group password-group">
 			<input id="password${idPrefix}" type="password" autocomplete="${isModal ? 'off' : 'current-password'}" minlength="1" maxlength="15" placeholder="">
 			<label for="password${idPrefix}" class="floating-label">${t('ui.node_password', 'Room Password')} <span class="optional">${t('ui.optional', '(optional)')}</span></label>
+			<button type="button" class="pwd-action pwd-toggle" data-pwd-target="password${idPrefix}" aria-label="${t('ui.show_password', '显示密码')}" title="${t('ui.show_password', '显示密码')}">
+				<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+			</button>
+			<button type="button" class="pwd-action pwd-dice" data-pwd-target="password${idPrefix}" aria-label="${t('ui.random_password', '随机密码')}" title="${t('ui.random_password', '随机密码')}">
+				<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>
+			</button>
 		</div>
 		<button type="submit" class="login-btn">${t('ui.enter', 'ENTER')}</button>
 	`;
@@ -510,8 +523,9 @@ export function openLoginModal() {
 	modal.querySelector('.login-modal-close').onclick = () => modal.remove();
 	preventSpaceInput(modal.querySelector('#userName-modal'));
 	preventSpaceInput(modal.querySelector('#roomName-modal'));
-	preventSpaceInput(modal.querySelector('#password-modal'));	const form = modal.querySelector('#login-form-modal');
+	preventSpaceInput(modal.querySelector('#password-modal'), true);	const form = modal.querySelector('#login-form-modal');
 	form.addEventListener('submit', loginFormHandler(modal));
+	bindPasswordExtras(modal);
 	autofillRoomPwd('-modal')
 }
 
@@ -611,6 +625,56 @@ export function initLoginForm() {
 
 	mountLoginHistoryButton();
 	mountLoginPublicButton();
+	bindPasswordExtras(document);
+}
+
+// 密码生成：大小写 + 数字 + 符号，避开容易看混的字符
+// Password generator: upper/lower/digits/symbols, avoiding lookalike characters
+function randomPassword(length = 15) {
+	const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+	const lower = 'abcdefghijkmnopqrstuvwxyz';
+	const digits = '23456789';
+	const symbols = '!@#$%^&*-_=+';
+	const all = upper + lower + digits + symbols;
+	const pick = (set) => set[Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296) * set.length)];
+	const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+	while (chars.length < length) chars.push(pick(all));
+	// 洗牌，避免前四位固定类别
+	for (let i = chars.length - 1; i > 0; i--) {
+		const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+		[chars[i], chars[j]] = [chars[j], chars[i]];
+	}
+	return chars.join('');
+}
+
+function bindPasswordExtras(root) {
+	const scope = root || document;
+	scope.querySelectorAll('.pwd-toggle, .pwd-dice').forEach((btn) => {
+		if (btn.dataset.pwdBound) return;
+		btn.dataset.pwdBound = '1';
+		const targetId = btn.dataset.pwdTarget;
+		btn.addEventListener('click', (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			const input = targetId ? document.getElementById(targetId) : null;
+			if (!input) return;
+			if (btn.classList.contains('pwd-dice')) {
+				input.value = randomPassword(15);
+				input.type = 'text';
+				input.dispatchEvent(new Event('input', { bubbles: true }));
+				// 生成后直接显示，方便记下来
+				const toggle = document.querySelector(`.pwd-toggle[data-pwd-target="${targetId}"]`);
+				if (toggle) toggle.classList.add('is-on');
+				input.focus();
+				return;
+			}
+			const show = input.type === 'password';
+			input.type = show ? 'text' : 'password';
+			btn.classList.toggle('is-on', show);
+			btn.setAttribute('aria-label', show ? t('ui.hide_password', '隐藏密码') : t('ui.show_password', '显示密码'));
+			input.focus();
+		});
+	});
 }
 
 // 登录页左上角第二个按钮：公开房间目录

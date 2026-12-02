@@ -148,7 +148,7 @@ window.addEventListener('DOMContentLoaded', () => {
 	// Prevent space input for username, room name, and password fields
 	preventSpaceInput($id('userName'));
 	preventSpaceInput($id('roomName'));
-	preventSpaceInput($id('password'));
+	preventSpaceInput($id('password'), true);
 	
 	// 初始化翻转卡片功能 / Initialize flip card functionality
 	initFlipCard();

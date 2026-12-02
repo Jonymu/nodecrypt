@@ -3574,3 +3574,43 @@ h2{
 	font-size: 11px;
 	opacity: 0.75;
 }
+
+/* 密码框上的「显示 / 随机」按钮 */
+.password-group {
+	position: relative;
+}
+
+.password-group input {
+	padding-right: 74px;
+}
+
+.pwd-action {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 30px;
+	height: 30px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: #9aa3af;
+	cursor: pointer;
+	z-index: 2;
+}
+
+.pwd-action:hover,
+.pwd-action.is-on {
+	background: #eef6ff;
+	color: #30a8f7;
+}
+
+.pwd-toggle {
+	right: 40px;
+}
+
+.pwd-dice {
+	right: 8px;
+}
