@@ -11,6 +11,7 @@ import { avatarHTML } from './util.avatar.js';
 import { escapeHTML, textToHTML } from './util.string.js';
 import { loadRecord } from './util.history.js';
 import { previewCardElement } from './util.linkPreview.js';
+import { showImageModal } from './chat.js';
 
 let viewerEl = null;
 let currentKey = '';
@@ -150,7 +151,14 @@ function ensureViewer() {
 			</footer>
 		</section>`;
 	document.body.appendChild(viewerEl);
-	viewerEl.querySelector('#hv-mask').addEventListener('click', closeHistoryViewer);
+		viewerEl.querySelector('#hv-mask').addEventListener('click', closeHistoryViewer);
+	// 记录里的预览图片也能点开看大图
+	viewerEl.querySelector('#hv-body').addEventListener('click', (event) => {
+		const img = event.target.closest('.link-preview-img');
+		if (!img) return;
+		event.preventDefault();
+		showImageModal(img.src);
+	});
 	viewerEl.querySelector('#hv-close').addEventListener('click', closeHistoryViewer);
 	viewerEl.querySelector('#hv-enter').addEventListener('click', () => {
 		const rec = loadRecord(currentKey);

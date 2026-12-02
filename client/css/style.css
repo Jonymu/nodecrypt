@@ -2459,6 +2459,7 @@ h2{
 .link-preview {
 	user-select: none;
 	-webkit-user-select: none;
+	cursor: pointer;
 	display: flex;
 	gap: 10px;
 	align-items: stretch;
@@ -2488,6 +2489,32 @@ h2{
 	font-size: 11px;
 	color: #30a8f7;
 	text-transform: lowercase;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+	width: fit-content;
+}
+
+.link-preview-more {
+	font-size: 11px;
+	color: #9aa3af;
+	margin-top: 2px;
+}
+
+/* 展开后不再截断标题和摘要 */
+.link-preview.expanded .link-preview-title,
+.link-preview.expanded .link-preview-desc {
+	-webkit-line-clamp: unset;
+	display: block;
+	overflow: visible;
+}
+
+.link-preview.expanded {
+	align-items: flex-start;
+}
+
+.link-preview-img {
+	cursor: zoom-in;
 }
 
 .link-preview-title {

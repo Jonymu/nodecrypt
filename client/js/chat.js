@@ -689,6 +689,23 @@ export function setupMessageActions() {
 	on(chatArea, 'scroll', updateScrollButton);
 	window.addEventListener('resize', updateScrollButton);
 
+	// 链接预览：点图片看大图，点正文展开/收起，只有链接本身跳转
+	// Link previews: image opens large, body expands, only links navigate
+	on(chatArea, 'click', (event) => {
+		const img = event.target.closest('.link-preview-img');
+		// 图片交给 setupImagePreview 打开大图，这里只要不把它当成「展开」就行
+		// The image modal is opened by setupImagePreview; just don't toggle here
+		if (img) return;
+		if (event.target.closest('a')) return;
+		const card = event.target.closest('.link-preview');
+		if (!card) return;
+		card.classList.toggle('expanded');
+		const more = card.querySelector('.link-preview-more');
+		if (more) more.textContent = card.classList.contains('expanded')
+			? t('ui.preview_collapse', '收起')
+			: t('ui.preview_expand', '展开');
+	});
+
 	// 播放 / 暂停语音和音频：同时只放一条
 	// Play/pause voice and audio messages, one at a time
 	on(chatArea, 'click', (event) => {

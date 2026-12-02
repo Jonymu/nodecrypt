@@ -47,16 +47,18 @@ export function previewCardElement(data) {
 	const desc = String(data.description || '').slice(0, 220);
 	const site = String(data.site || '').slice(0, 60);
 	const image = safeHttpUrl(data.image);
-	const card = document.createElement('a');
+	// 卡片本身不是链接：点正文展开预览、点图片看图、点站点名才跳转
+	// The card is not a link: body expands, the image opens, only the site name navigates
+	const card = document.createElement('div');
 	card.className = 'link-preview';
-	card.href = url;
-	card.target = '_blank';
-	card.rel = 'noopener noreferrer nofollow';
+	card.dataset.url = url;
+	card.setAttribute('title', '');
 	card.innerHTML = `
 		<span class="link-preview-body">
-			${site ? `<span class="link-preview-site">${escapeHTML(site)}</span>` : ''}
+			<a class="link-preview-site" href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHTML(site || url)}</a>
 			${title ? `<span class="link-preview-title">${escapeHTML(title)}</span>` : ''}
 			${desc ? `<span class="link-preview-desc">${escapeHTML(desc)}</span>` : ''}
+			<span class="link-preview-more">${escapeHTML(t('ui.preview_expand', '展开'))}</span>
 		</span>
 		${image ? `<img class="link-preview-img" src="${escapeHTML(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}`;
 	return card;
