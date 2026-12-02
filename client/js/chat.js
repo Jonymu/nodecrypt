@@ -718,7 +718,14 @@ export function setupMessageActions() {
 		if (!isSafeMid(mid)) return;
 		const target = chatArea.querySelector(`[data-mid="${mid}"]`);
 		if (!target) return;
-		target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		// 只滚动聊天区自身：scrollIntoView 会把整个页面/布局一起滚，
+		// 手机上表现为“界面整体上滑、底下留白”
+		// Scroll the chat area only; scrollIntoView also scrolls ancestors,
+		// which shows up on phones as the whole UI sliding up
+		const areaRect = chatArea.getBoundingClientRect();
+		const targetRect = target.getBoundingClientRect();
+		const top = chatArea.scrollTop + (targetRect.top - areaRect.top) - Math.max(0, (chatArea.clientHeight - targetRect.height) / 2);
+		chatArea.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
 		target.classList.add('bubble-flash');
 		setTimeout(() => target.classList.remove('bubble-flash'), 1200);
 	});

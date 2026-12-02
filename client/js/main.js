@@ -482,7 +482,12 @@ function initViewportInsets() {
 	const viewport = window.visualViewport;
 	if (viewport) {
 		const sync = () => {
-			const kb = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+			// 只有“看起来像键盘”的差值才生效：浏览器工具栏、滚动条造成的
+			// 几十像素差不能算，否则会白白把整个界面顶上去、底下留一条空白
+			// Only treat it as a keyboard when the gap is large enough; browser
+			// chrome can shrink the visual viewport by a few dozen pixels
+			const raw = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+			const kb = raw > 120 ? raw : 0;
 			root.style.setProperty('--kb-offset', Math.round(kb) + 'px');
 			keepPinned();
 		};

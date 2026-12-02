@@ -37,13 +37,22 @@ export function setQuote(msg) {
 		text: String(text || '').replace(/\s+/g, ' ').slice(0, 140)
 	};
 	renderQuoteBar();
+	// 手机上不主动抢焦点：一抢就弹键盘，界面会整体上跳
+	// Do not grab focus on phones: it opens the keyboard and shifts the layout
 	const input = $('.input-message-input');
-	if (input && typeof input.focus === 'function') input.focus();
-	// 引用条出现后聊天区会变矮，保持在底部，别把最后一条挤出去
-	// The quote bar shrinks the chat area; stay pinned to the bottom
+	const desktop = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
+	if (input && desktop && typeof input.focus === 'function') {
+		input.focus({ preventScroll: true });
+	}
+	// 原本贴着底部才跟到底部，正在翻旧消息时不要把人拽走
+	// Only stay pinned if we were already at the bottom
+	const area = document.getElementById('chat-area');
+	if (!area) return;
+	const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 90;
+	if (!nearBottom) return;
 	requestAnimationFrame(() => {
-		const area = document.getElementById('chat-area');
-		if (area) area.scrollTop = area.scrollHeight;
+		const el = document.getElementById('chat-area');
+		if (el) el.scrollTop = el.scrollHeight;
 	});
 }
 

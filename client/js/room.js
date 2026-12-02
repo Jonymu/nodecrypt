@@ -169,6 +169,12 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 				onResult(false)
 			}
 		},		onServerSecured: () => {
+			// 进入聊天后必须摘掉登录页的居中布局，否则 body 还是 column + center，
+			// 聊天界面会被当成一个 flex item 上下居中：输入区一变高，整页就往上跳，
+			// 底下留出一条空白
+			// Drop the login-page centering, otherwise the chat container is a
+			// vertically centred flex item and any composer height change shifts it
+			document.body.classList.remove('login-page');
 			if (modal) modal.remove();
 			else {
 				const loginContainer = $id('login-container');
