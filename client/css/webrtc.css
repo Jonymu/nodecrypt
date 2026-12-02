@@ -200,6 +200,11 @@
 	transform: scaleX(-1);
 }
 
+/* 后置摄像头不能镜像，否则画面左右颠倒 */
+.nc-call-tile-local.nc-call-facing-rear video {
+	transform: none;
+}
+
 .nc-call-tile-avatar {
 	position: absolute;
 	inset: 0;

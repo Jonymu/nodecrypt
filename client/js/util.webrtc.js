@@ -1844,7 +1844,13 @@ async function switchCamera() {
 		const track = captured.getVideoTracks()[0];
 		if (!track) return;
 		track.enabled = !state.camOff;
-		state.facing = want;
+		// 以浏览器实际给到的朝向为准，避免请求和后端结果不一致时镜像状态出错
+		const settings = typeof track.getSettings === 'function' ? track.getSettings() : null;
+		if (settings && (settings.facingMode === 'environment' || settings.facingMode === 'user')) {
+			state.facing = settings.facingMode;
+		} else {
+			state.facing = want;
+		}
 		if (current) stream.removeTrack(current);
 		stream.addTrack(track);
 		const swap = async (pc) => {
@@ -1875,6 +1881,8 @@ function attachSelfStream() {
 	tile.video.muted = true;
 	playVideo(tile.video);
 	updateTileVideo(tile);
+	// 前置摄像头预览要镜像（自拍习惯），后置不能镜像，否则画面左右颠倒
+	if (tile.el) tile.el.classList.toggle('nc-call-facing-rear', currentFacing() === 'environment');
 	// 媒体到手后再决定要不要显示翻转按钮（没有权限时设备枚举不可靠）
 	updateFlipButton();
 }

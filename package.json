@@ -12,15 +12,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Jonymu/nodecrypt.git"
+    "url": "git+https://github.com/shuaiplus/NodeCrypt.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/Jonymu/nodecrypt/issues"
+    "url": "https://github.com/shuaiplus/NodeCrypt/issues"
   },
-  "homepage": "https://github.com/Jonymu/nodecrypt#readme",
+  "homepage": "https://github.com/shuaiplus/NodeCrypt#readme",
   "devDependencies": {
     "autoprefixer": "^10.4.21",
     "cssnano": "^7.0.7",

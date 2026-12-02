@@ -49,7 +49,7 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
-- **Camera flip**: on phones the button is always offered for video calls and switches front/back through `facingMode` (no dependency on device enumeration, so it works even when Chrome reports a single camera); the swap uses `replaceTrack` — no renegotiation, no interruption. On desktop it appears only when more than one camera exists.
+- **Camera flip**: on phones the button is always offered for video calls and switches front/back through `facingMode` (no dependency on device enumeration, so it works even when Chrome reports a single camera); the swap uses `replaceTrack` — no renegotiation, no interruption. The local preview is mirrored only for the front camera (the rear view is no longer flipped). On desktop it appears only when more than one camera exists.
 - **Rejoin**: after hanging up or declining, a "rejoin" banner stays **at the top of the page** (under the header) for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
 

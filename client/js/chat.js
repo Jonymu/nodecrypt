@@ -26,9 +26,6 @@ import {
 import {
 	t
 } from './util.i18n.js';
-import {
-	scheduleSave
-} from './util.history.js';
 
 // Render the chat area
 // 渲染聊天区域
@@ -58,8 +55,7 @@ export function addMsg(text, isHistory = false, msgType = 'text', timestamp = nu
 			text,
 			msgType,
 			timestamp: ts
-		});
-		scheduleSave(roomsData[activeRoomIndex])
+		})
 	}	const chatArea = $id('chat-area');
 	if (!chatArea) return;
 	let className = 'bubble me' + (msgType.includes('_private') ? ' private-message' : '');
@@ -210,17 +206,14 @@ export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, 
 
 // Add a system message to the chat area
 // 添加系统消息到聊天区域
-export function addSystemMsg(text, isHistory = false, timestamp = null, sessionOnly = false) {
+export function addSystemMsg(text, isHistory = false, timestamp = null) {
 	if (!isHistory && activeRoomIndex >= 0) {
 		const ts = timestamp || Date.now();
 		roomsData[activeRoomIndex].messages.push({
 			type: 'system',
 			text,
-			timestamp: ts,
-			// sessionOnly：只属于本次连接（例如“连接已加密”），刷新后不该反复出现
-			sessionOnly: !!sessionOnly
-		});
-		scheduleSave(roomsData[activeRoomIndex])
+			timestamp: ts
+		})
 	}
 	const chatArea = $id('chat-area');
 	if (!chatArea) return;
