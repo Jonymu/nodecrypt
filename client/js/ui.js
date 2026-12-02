@@ -31,7 +31,8 @@ import {
 import {
 	listRooms,
 	removeRoom,
-	clearHistory
+	clearHistory,
+	findRecordByName
 } from './util.history.js';
 import {
 	openHistoryViewer
@@ -441,12 +442,25 @@ export function loginFormHandler(modal) {
 			btn = document.querySelector('#login-form .login-btn');
 			roomInput = document.getElementById('roomName')
 		}
-		// 同名 + 同密码才算重复；同名不同密码是不同的加密房间，允许同时开
-		// Same name AND same password is a duplicate; a different password is a
-		// separate encrypted room and may be opened side by side
+		// 一个房间名只能存在一个：已经开着就提示，密码对不上就提示密码错误
+		// One room per name: either it is already open, or the password is wrong
 		const wanted = String(roomName || '').trim().toLowerCase();
-		const exists = !!wanted && roomsData.some(rd => String(rd.roomName || '').trim().toLowerCase() === wanted
-			&& String(rd.password || '') === String(password || ''));
+		const openRoom = wanted ? roomsData.find(rd => String(rd.roomName || '').trim().toLowerCase() === wanted) : null;
+		const savedRoom = wanted && !openRoom ? findRecordByName(roomName) : null;
+		const remember = openRoom || savedRoom;
+		if (remember && String(remember.password || '') !== String(password || '')) {
+			if (roomInput) {
+				roomInput.style.border = '1.5px solid #e74c3c';
+				roomInput.style.background = '#fff6f6';
+			}
+			showToast(t('ui.wrong_password', '密码错误'));
+			if (btn) {
+				btn.disabled = false;
+				btn.innerText = t('ui.enter', '确定');
+			}
+			return
+		}
+		const exists = !!openRoom;
 		if (roomInput) {
 			roomInput.style.border = '';
 			roomInput.style.background = '';
@@ -468,7 +482,7 @@ export function loginFormHandler(modal) {
 				roomInput._warnTip = warnTip;
 				roomInput.focus()
 			}
-			showToast(t('ui.node_exists', '这个房间已经开着了，换一个名字或密码'));
+			showToast(t('ui.node_exists', '这个房间已经开着了'));
 			if (btn) {
 				btn.disabled = false;
 				btn.innerText = t('ui.enter', 'ENTER')

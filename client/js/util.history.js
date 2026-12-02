@@ -277,6 +277,20 @@ export function loadLatestRoom(name, password) {
 	return best;
 }
 
+// 只看房间名找记录（不管密码），用来判断“这个房间在本机是什么密码”
+// Look a record up by room name only, to check which password it was opened with
+export function findRecordByName(name) {
+	const all = readAll();
+	const target = roomKey(name);
+	let best = null;
+	Object.keys(all.rooms).forEach((key) => {
+		const rec = all.rooms[key];
+		if (!rec || roomKey(rec.name) !== target) return;
+		if (!best || (rec.updatedAt || 0) > (best.updatedAt || 0)) best = rec;
+	});
+	return best;
+}
+
 // 按存储 key 直接取一条记录（本地只读查看器用）
 // Load one record by its storage key (used by the local-only viewer)
 export function loadRecord(key) {

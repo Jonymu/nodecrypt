@@ -184,13 +184,13 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 			// vertically centred flex item and any composer height change shifts it
 			document.body.classList.remove('login-page');
 			if (modal) modal.remove();
-			else {
-				const loginContainer = $id('login-container');
+			// 不管从哪个入口进来，只要连上了就必须显示聊天界面
+			// Whichever entry point was used, show the chat once connected
+			const loginContainer = $id('login-container');
+			const chatContainer = $id('chat-container');
+			if (chatContainer && (!loginContainer || getComputedStyle(loginContainer).display !== 'none')) {
 				if (loginContainer) loginContainer.style.display = 'none';
-				const chatContainer = $id('chat-container');
-				if (chatContainer) chatContainer.style.display = '';
-				
-
+				chatContainer.style.display = '';
 			}
 			if (onResult && !closed) {
 				closed = true;
