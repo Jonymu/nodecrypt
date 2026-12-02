@@ -69,6 +69,7 @@ const state = {
 	sfuFailed: false,        // 当前是否处于回退状态
 	sfuFailedAt: 0,          // 上次回退时间（冷却后允许再试）
 	sfuAttempts: 0,         // 本次通话已尝试切换 SFU 的次数
+	sfuSwitchAt: 0,          // 本次切换开始的时刻（宽限期内不接受迟到的 mesh offer）
 	sfuRetryTimer: null,     // 冷却后重试切换
 	sfuDecoded: new Set(),   // 已经解出画面的 mid（看门狗不再重复检查）
 	meshWarned: false,       // 是否提示过点对点人数偏多
@@ -316,14 +317,21 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 
 async function onOffer(clientId, name, data) {
 	if (state.transport === 'sfu') {
-		const healthy = state.sfu && state.sfu.pc
-			&& ['new', 'connecting', 'connected'].includes(state.sfu.pc.connectionState);
-		if (healthy) {
-			// 切换瞬间可能还有 mesh 时代的 offer 在路上：别被它带偏，提醒对方也切到 SFU
+		const conn = state.sfu;
+		const pc = conn && conn.pc;
+		const healthy = pc && ['new', 'connecting', 'connected'].includes(pc.connectionState);
+		// 刚切过去的一段时间里，SFU 的连接可能还在建（pc 还没创建），或者还有
+		// mesh 时代的 offer 在路上。这时候绝不能因为一条迟到的 offer 就放弃 SFU，
+		// 否则切换会被自己的旧连接打断（表现为刚切就退回点对点）。
+		const grace = Date.now() - (state.sfuSwitchAt || 0) < 15000;
+		const opening = !!(conn && (conn.opening || !conn.pc));
+		if (healthy || grace || opening) {
+			// 提醒对方也切到 SFU，并把我们的发布信息补给他
 			signal('sfu-start', {}, clientId);
+			if (state.sfuSessionId) announcePublication(clientId);
 			return;
 		}
-		// SFU 这条腿已经不可用，退回点对点再处理这个 offer
+		// 已经过了宽限期、SFU 也确实挂了：退回点对点再处理这个 offer
 		fallbackToMesh('peer_fallback');
 	}
 	if (!inCall() || (data.sessionId && data.sessionId !== state.sessionId)) {
@@ -775,6 +783,7 @@ async function beginSfu() {
 	if (state.transport === 'sfu' || !inCall()) return;
 	state.transport = 'sfu';
 	state.sfuFailed = false;
+	state.sfuSwitchAt = Date.now();
 	state.sfuAttempts = (state.sfuAttempts || 0) + 1;
 	state.subscribedTo.clear();
 	state.publications.clear();
@@ -928,7 +937,7 @@ async function subscribePending() {
 // 远端画面卡住时自救：SFU 订阅成功、密文也在来，但解码器一帧都没出（framesDecoded 一直是 0），
 // 说明这一路转发出问题了。重订一次就能恢复，所以这里盯着那些“有字节没画面”的轨道，
 // 超过 SFU_STALL_MS 还不出画面就整通退回点对点，保证每个人都能看到。
-const SFU_STALL_MS = 3500;
+const SFU_STALL_MS = 6000;
 
 function clientIdForTrackId(trackId) {
 	let found = null;
@@ -1049,6 +1058,7 @@ function fallbackToMesh(reason) {
 	state.sfuFailed = true;
 	state.sfuFailedAt = Date.now();
 	noteSfuFallback(reason);
+	setStatusText(t('call.connected_p2p', '点对点直连（端到端加密）'));
 	systemMsg(t('call.sfu_fallback', '服务器中转不可用，已切换为点对点直连（上行会变大）'));
 	if (reason) console.warn('[sfu] fallback:', reason);
 	// 只让主持人重建，避免双方同时 offer
@@ -1351,6 +1361,7 @@ function cleanupAll() {
 	state.sfuFailed = false;
 	state.sfuFailedAt = 0;
 	state.sfuAttempts = 0;
+	state.sfuSwitchAt = 0;
 	state.sfuDecoded.clear();
 	state.meshWarned = false;
 	if (state.sfuRetryTimer) { clearTimeout(state.sfuRetryTimer); state.sfuRetryTimer = null; }
