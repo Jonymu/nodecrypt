@@ -66,6 +66,7 @@ const state = {
 	sfuFailed: false,        // 本次通话是否已经回退过（避免反复重试）
 	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[], epoch }
 	subscribedTo: new Set(), // 已订阅的 clientId
+	subscribing: false,      // 订阅进行中（防重复订阅）
 	sfuCtx: new Map(),       // ctxKey -> ctx | Promise<ctx>
 	sfuPeers: new Map(),     // clientId -> 是否支持 SFrame/SFU
 	remoteStreams: new Map(),// clientId -> MediaStream（SFU 下音视频分开到达，需要合并）
@@ -853,20 +854,25 @@ function onSfuPublication(clientId, name, data) {
 
 async function subscribePending() {
 	if (!state.sfu || !state.sfu.sessionId || state.transport !== 'sfu' || !inCall()) return;
-	const entries = [];
-	state.publications.forEach((pub) => {
-		if (state.subscribedTo.has(pub.clientId)) return;
-		pub.tracks.forEach((trackName) => {
-			entries.push({ clientId: pub.clientId, sessionId: pub.sfuSessionId, trackName });
-		});
-	});
-	if (entries.length === 0) return;
+	if (state.subscribing) return;          // 同一时刻只跑一轮，避免重复订阅
+	state.subscribing = true;
 	try {
-		await state.sfu.subscribe(entries);
+		const entries = [];
+		state.publications.forEach((pub) => {
+			if (state.subscribedTo.has(pub.clientId)) return;
+			pub.tracks.forEach((trackName) => {
+				entries.push({ clientId: pub.clientId, sessionId: pub.sfuSessionId, trackName });
+			});
+		});
+		if (entries.length === 0) return;
+		// 先占位，防止并发/重复触发重复订阅（每订阅一次都会多出一组 m-line）
 		entries.forEach((entry) => state.subscribedTo.add(entry.clientId));
+		await state.sfu.subscribe(entries);
 		maybeStartTimer();
 	} catch (error) {
 		console.warn('[sfu] subscribe failed', error);
+	} finally {
+		state.subscribing = false;
 	}
 }
 
@@ -902,7 +908,7 @@ function handleSfuTrack(event) {
 				console.warn('[sfu] attach decrypt failed', error);
 			}
 		} else if (receiver && !ctx) {
-			console.warn('[sfu] decrypt context not ready for', clientId, trackName);
+			console.warn('[sfu] 缺少解密密钥上下文，画面会黑屏', clientId, trackName);
 		}
 	}
 	attachSfuTrack(clientId, event.track);

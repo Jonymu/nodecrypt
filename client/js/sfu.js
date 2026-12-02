@@ -184,15 +184,19 @@ export class SfuConnection {
 			});
 			const offer = res.offer || res.sessionDescription;
 			if (!offer || !offer.sdp) throw new SfuError('NO_OFFER', 'SFU 未返回 offer', res);
-			// 先把 mid 映射建好，再应用 SDP：ontrack 里要按 mid 认人
-			(res.results || []).forEach((item) => {
-				if (item && item.mid) {
-					this.midToPublication.set(item.mid, {
-						clientId: item.clientId || null,
-						trackName: item.trackName || null,
-						sessionId: item.sessionId || null
-					});
-				}
+			// 先把 mid 映射建好，再应用 SDP：ontrack 里要按 mid 认人。
+			// Cloudflare 的返回里没有我们自己的 clientId，所以按 sessionId + trackName
+			// 回到本次请求里找发布者；找不到再退回下标（返回顺序与请求一致）。
+			(res.results || []).forEach((item, index) => {
+				if (!item || !item.mid) return;
+				const byId = wanted.find((w) => w.sessionId === item.sessionId
+					&& (!item.trackName || w.trackName === item.trackName));
+				const matched = byId || wanted.find((w) => w.sessionId === item.sessionId) || wanted[index] || null;
+				this.midToPublication.set(item.mid, {
+					clientId: (matched && matched.clientId) || item.clientId || null,
+					trackName: item.trackName || (matched && matched.trackName) || null,
+					sessionId: item.sessionId || (matched && matched.sessionId) || null
+				});
 			});
 			await pc.setRemoteDescription(offer);
 			await pc.setLocalDescription(await pc.createAnswer());
