@@ -16,6 +16,10 @@ let startedAt = 0;
 let tickTimer = null;
 let barEl = null;
 let sending = false;
+// 这段录音是不是要丢掉：点「取消」时置位，stop() 之后就不会再发出去
+// Marks the current take as discarded so it is never sent after stop()
+let discarding = false;
+let recorderMime = '';
 
 function pickMime() {
 	const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
@@ -95,8 +99,8 @@ async function startRecording() {
 		if (window.addSystemMsg) window.addSystemMsg(t('voice.permission', '需要麦克风权限才能发语音'));
 		return;
 	}
+	const mime = pickMime();
 	try {
-		const mime = pickMime();
 		recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
 	} catch (error) {
 		stopStream();
@@ -104,8 +108,13 @@ async function startRecording() {
 		return;
 	}
 	chunks = [];
+	discarding = false;
+	recorderMime = mime || 'audio/webm';
 	startedAt = Date.now();
 	recorder.ondataavailable = (event) => {
+		// 已经点了取消：丢掉 stop() 时补发的最后一段数据
+		// Cancelled: drop the trailing chunk that stop() still delivers
+		if (discarding) return;
 		if (event.data && event.data.size) chunks.push(event.data);
 	};
 	recorder.onstop = () => { handleStopped(); };
@@ -127,16 +136,19 @@ function stopStream() {
 
 function handleStopped() {
 	const duration = (Date.now() - startedAt) / 1000;
-	const mime = (recorder && recorder.mimeType) || 'audio/webm';
+	const mime = recorderMime || 'audio/webm';
+	const cancelled = discarding;
 	recorder = null;
+	discarding = false;
 	stopStream();
 	if (tickTimer) {
 		clearInterval(tickTimer);
 		tickTimer = null;
 	}
 	showBar(false);
-	const parts = chunks;
+	const parts = cancelled ? [] : chunks;
 	chunks = [];
+	if (cancelled) return;
 	if (!parts.length) return;
 	const blob = new Blob(parts, { type: mime });
 	if (blob.size < 800 || duration < MIN_SECONDS) {
@@ -155,25 +167,29 @@ function handleStopped() {
 }
 
 function finishRecording(send) {
-	if (!recorder) return;
+	const rec = recorder;
+	if (!rec) return;
 	if (!send) {
-		// 取消：丢掉已经录到的数据
-		chunks = [];
-		const rec = recorder;
-		recorder = null;
-		try { rec.stop(); } catch (error) { /* ignore */ }
-		if (tickTimer) clearInterval(tickTimer);
-		tickTimer = null;
-		stopStream();
-		showBar(false);
+		// 取消：标记丢弃，再走正常的 stop 流程清理界面和麦克风
+		// Cancel: mark as discarded, then let the normal stop path clean up
+		discarding = true;
+		if (tickTimer) {
+			clearInterval(tickTimer);
+			tickTimer = null;
+		}
+		try {
+			if (rec.state !== 'inactive') rec.stop();
+			else handleStopped();
+		} catch (error) {
+			handleStopped();
+		}
 		return;
 	}
 	try {
-		recorder.stop();
+		if (rec.state !== 'inactive') rec.stop();
+		else handleStopped();
 	} catch (error) {
-		recorder = null;
-		stopStream();
-		showBar(false);
+		handleStopped();
 	}
 }
 
