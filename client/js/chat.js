@@ -355,6 +355,26 @@ export function applyRemoteRecall(mid, idx) {
 /* ------------------------------------------------------------------ */
 
 let menuEl = null;
+// 右键/长按会先清掉选区，所以在按下时把选中内容记下来
+// Right click / long press clears the selection first, so remember it on press
+let pendingSelection = null;
+
+function captureSelection() {
+	const selection = window.getSelection();
+	if (!selection || selection.isCollapsed) {
+		pendingSelection = null;
+		return;
+	}
+	const text = String(selection).trim();
+	if (!text) {
+		pendingSelection = null;
+		return;
+	}
+	const node = selection.anchorNode;
+	const el = node && (node.nodeType === 1 ? node : node.parentElement);
+	const bubble = el && el.closest ? el.closest('.bubble') : null;
+	pendingSelection = bubble ? { bubble, text } : null;
+}
 
 function ensureMenu() {
 	if (menuEl && document.body.contains(menuEl)) return menuEl;
@@ -399,7 +419,9 @@ function openMenu(x, y, bubbleEl) {
 	const recalled = !msg || msg.recalled;
 	const items = [];
 	const text = bubbleTextOf(bubbleEl);
-	if (text) items.push({ key: 'copy', label: t('msg.copy', '复制') });
+	const selectedText = pendingSelection && pendingSelection.bubble === bubbleEl ? pendingSelection.text : '';
+	pendingSelection = null;
+	if (text || selectedText) items.push({ key: 'copy', label: t('msg.copy', '复制') });
 	if (!recalled) items.push({ key: 'quote', label: t('msg.quote', '引用') });
 	if (isMe && !recalled && msg && msg.mid) items.push({ key: 'recall', label: t('msg.recall', '撤回') });
 	if (!items.length) return;
@@ -414,8 +436,11 @@ function openMenu(x, y, bubbleEl) {
 		const act = btn.dataset.act;
 		hideMenu();
 		if (act === 'copy') {
-			if (navigator.clipboard && navigator.clipboard.writeText) {
-				navigator.clipboard.writeText(text).catch(() => {});
+			// 选中了部分文字就只复制选中的那段
+			// Copy only the selected part when the user selected something
+			const payload = selectedText || text;
+			if (payload && navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(payload).catch(() => {});
 			}
 		} else if (act === 'quote') {
 			if (msg) setQuote(msg);
@@ -435,6 +460,8 @@ export function setupMessageActions() {
 	let pressTimer = null;
 	let pressPoint = null;
 
+	on(chatArea, 'mousedown', captureSelection, true);
+	on(chatArea, 'pointerdown', captureSelection, true);
 	on(chatArea, 'contextmenu', (event) => {
 		const bubble = event.target.closest('.bubble');
 		if (!bubble || bubble.classList.contains('system')) return;
