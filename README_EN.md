@@ -50,7 +50,7 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
 
-### 3+ participants: SFU relay with SFrame end-to-end encryption
+### 3+ participants: SFU relay
 
 Mesh upload grows with the participant count (6 people ≈ 5 upstream streams), so the call **automatically switches to an SFU from the third participant**:
 
@@ -61,12 +61,15 @@ Mesh upload grows with the participant count (6 people ≈ 5 upstream streams), 
 
 The host triggers the switch and everyone follows; video keeps playing (the status line briefly shows "switching to server relay").
 
-**An SFU terminates DTLS-SRTP and would see plaintext**, which breaks the zero-knowledge model. Media frames are therefore encrypted in the browser before packetization:
+**Privacy boundary (important)**: an SFU terminates DTLS-SRTP, so the **server side can see the audio/video**.
 
-- `Insertable Streams` exposes the encoded video/audio frames; they are encrypted with **AES-256-GCM** (SFrame) before they reach the packetizer. The SFU only forwards ciphertext.
-- Keys never travel over the network: `HKDF-SHA256(room password + publisher id + track name + epoch)`, derived independently on both sides. Neither the server nor the SFU ever learns the room password.
-- Every frame carries an 8-byte header (key id + counter) used as GCM additional authenticated data, so tampering with it fails decryption. Receivers keep a 128-frame sliding replay window (tolerates reordering, rejects replays).
-- Overhead is 24 bytes per frame (8-byte header + 16-byte tag) — negligible for video, roughly +10% for 20 ms audio frames.
+| Content | 1:1 direct | 3+ (SFU relay) |
+|---|---|---|
+| Chat messages | end-to-end encrypted | end-to-end encrypted |
+| Call signaling (SDP/ICE) | end-to-end encrypted | end-to-end encrypted |
+| Media | end-to-end encrypted (P2P) | **relayed through the server, visible to it** |
+
+An earlier revision encrypted media frames in the browser (SFrame) to keep the server out of the media path. In real three-client calls that produced "ciphertext decrypts fine but the video never decodes" on some receivers, leaving people with a black tile, so it has been **removed entirely**. Call media for 3+ now goes through the SFU unencrypted; keep a call at 2 participants if media must never touch the server.
 
 #### Enabling the SFU (Cloudflare Realtime)
 
@@ -88,13 +91,13 @@ In all of these cases the call falls back to mesh without dropping (only the upl
 
 - the two secrets above are not configured (`/api/sfu/*` returns 501)
 - Cloudflare returns an error or the network fails
-- any participant's browser lacks `Insertable Streams` support
+- a remote video still has no picture after 5 seconds (broken SFU forwarding) — the whole call drops back to P2P
 - the page is not a secure context
 
 #### Compatibility and limits
 
-- SFrame requires `RTCRtpSender/RTCRtpReceiver.createEncodedStreams()`: available in **Chrome / Edge / Android Chrome**; Firefox and Safari take the mesh fallback.
-- The SFU does not transcode, it only forwards RTP payloads, which is exactly why encryption does not interfere with distribution — and why no server-side recording is possible.
+- Any modern WebRTC browser can use the SFU relay (no `Insertable Streams` requirement any more).
+- The SFU does not transcode, it only forwards RTP payloads, so there is no server-side recording/transcoding.
 - Upload is saved; **download is still N−1 streams** (you still receive everyone).
 - The real Cloudflare edge path needs one live test after you configure the secrets; the local dev server has no SFU, so it always takes the fallback.
 

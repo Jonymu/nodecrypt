@@ -4,9 +4,9 @@
 // 3 人以上 mesh 时每个客户端要发 N-1 路，上行随人数线性增长。走 SFU 后每个
 // 客户端只发 1 路（上行固定），由 SFU 把这一路分发给其他人。
 //
-// 零知识怎么办 / Zero-knowledge:
-// 普通 SFU 会终止 DTLS-SRTP，看得到明文。所以媒体帧在这里是加密的（见 sframe.js），
-// SFU 只转发密文包；密钥由房间密码本地派生，服务器和 SFU 都拿不到。
+// 隐私边界 / Privacy:
+// SFU 会终止 DTLS-SRTP，也就是说服务器侧能看到音视频内容。聊天与信令仍然是
+// 端到端加密的；只有“3 人以上、走服务器中转”的媒体会经过服务器。
 //
 // 协议（后端 Worker 代理，App Secret 只在 Worker 里）：
 //   POST /api/sfu/session                      -> { sessionId }
@@ -141,24 +141,18 @@ export class SfuConnection {
 	/**
 	 * 发布本地上行：整个通话只有这一条上行
 	 * @param {MediaStream} stream
-	 * @param {object} options
-	 * @param {(sender:RTCRtpSender, track:MediaStreamTrack, trackName:string)=>void} options.prepareSender
-	 *        必须在 addTransceiver 之后同步调用（浏览器一旦开始协商就拒绝挂加密）
 	 */
-	publish(stream, options = {}) {
+	publish(stream) {
 		return this.enqueue(async () => {
 			const pc = await this.open();
 			const sessionId = this.sessionId;
 			if (!sessionId) throw new SfuError('NO_SESSION', 'SFU 会话已失效');
-			const prepare = options.prepareSender || (() => {});
 			const tracks = stream.getTracks();
 			if (tracks.length === 0) throw new SfuError('NO_TRACKS', '没有可发布的轨道');
 			const entries = [];
 			for (const track of tracks) {
 				const trackName = track.kind === 'video' ? 'camera' : 'microphone';
 				const transceiver = pc.addTransceiver(track, { direction: 'sendonly' });
-				// 同步挂加密，不能 await
-				prepare(transceiver.sender, track, trackName);
 				entries.push({ transceiver, trackName });
 			}
 			const offer = await pc.createOffer();

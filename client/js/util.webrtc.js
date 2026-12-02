@@ -4,9 +4,10 @@
 // 设计要点 / Design notes:
 // - 信令全程走 NodeCrypt 已有的端到端加密通道：邀请/加入用点对点直发，公开通话用房间广播
 // - 2 人通话是浏览器之间的 P2P mesh（DTLS-SRTP 本身端到端）
-// - 3 人以上自动切到 SFU 中转：每人只上行 1 路，媒体帧用 SFrame 端到端加密（见 sframe.js），
-//   SFU 只转发密文，服务器与 SFU 都看不到内容
-// - 服务端只中继加密信令；SFU 不可用/浏览器不支持时自动回退 mesh
+// - 3 人以上自动切到 SFU 中转：每人只上行 1 路，由 SFU 分发给其他人
+// - 注意：走 SFU 时媒体在服务器侧终止，服务器能看到音视频（聊天与信令仍端到端加密）；
+//   SFU 不可用时自动回退 mesh，2 人直连则是浏览器之间全程端到端
+// - 服务端只中继加密信令
 // - 群通话：发起者多选成员定向邀请，或勾选“公开”让房间内任何人从横幅加入
 // - 新加入者向名单中每个已在线成员发 offer，已在线成员只应答——避免多人同时呼叫的 offer 冲突
 // - 接听/加入前不申请麦克风摄像头，用户确认后才 getUserMedia
@@ -17,7 +18,6 @@ import { createAvatarSVG } from './util.avatar.js';
 import { escapeHTML } from './util.string.js';
 import { $, $id } from './util.dom.js';
 import { t } from './util.i18n.js';
-import { deriveFrameKey, encryptSender, decryptReceiver, sframeSupported } from './sframe.js';
 import { SfuConnection } from './sfu.js';
 
 const SIGNAL_TYPE = 'webrtc-signal';
@@ -62,9 +62,8 @@ const state = {
 	transport: 'mesh',       // mesh | sfu
 	sfu: null,               // SfuConnection
 	sfuSessionId: null,
-	sfuEpoch: 0,
 	sfuFailed: false,        // 本次通话是否已经回退过（避免反复重试）
-	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[], epoch }
+	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[] }
 	subscribedTo: new Set(), // 已订阅的 clientId
 	subscribing: false,      // 订阅进行中（防重复订阅）
 	subscribeTimer: null,    // 订阅重试定时器
@@ -72,11 +71,7 @@ const state = {
 	subscribeAt: new Map(),  // clientId -> 最近一次订阅成功时间
 	sfuWatchTimer: null,     // 卡流检测定时器
 	sfuStalling: false,      // 卡流检测进行中
-	sfuCtx: new Map(),       // ctxKey -> ctx | Promise<ctx>
-	sfuDecrypt: new Set(),   // 已挂解密流的 mid（同一 mid 重复挂会被浏览器拒绝）
-	sfuPeers: new Map(),     // clientId -> 是否支持 SFrame/SFU
 	remoteStreams: new Map(),// clientId -> MediaStream（SFU 下音视频分开到达，需要合并）
-	roomSecret: null
 };
 
 /* ------------------------------------------------------------------ */
@@ -186,7 +181,6 @@ function signal(kind, payload = {}, toId = null, sessionId = null) {
 		hostName: state.hostName || myName(),
 		from: myId(),
 		name: rd.myUserName || '',
-		sfu: sframeSupported(),
 		payload
 	});
 }
@@ -204,7 +198,6 @@ function broadcast(kind, extra = {}, sessionId = null) {
 		hostName: state.hostName || myName(),
 		from: myId(),
 		name: rd.myUserName || '',
-		sfu: sframeSupported(),
 		count: state.participants.size,
 		...extra
 	});
@@ -230,8 +223,6 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 
 	const name = data.name || userName || clientId;
 	const payload = data.payload || {};
-	// 每条信令都带能力位，用来判断能否整体切到 SFU
-	if (data.from) state.sfuPeers.set(data.from, data.sfu === true);
 
 	switch (data.kind) {
 		case 'invite':
@@ -277,7 +268,7 @@ async function onOffer(clientId, name, data) {
 			&& ['new', 'connecting', 'connected'].includes(state.sfu.pc.connectionState);
 		if (healthy) {
 			// 切换瞬间可能还有 mesh 时代的 offer 在路上：别被它带偏，提醒对方也切到 SFU
-			signal('sfu-start', { epoch: state.sfuEpoch }, clientId);
+			signal('sfu-start', {}, clientId);
 			return;
 		}
 		// SFU 这条腿已经不可用，退回点对点再处理这个 offer
@@ -602,7 +593,6 @@ function onJoinRequest(clientId, name, data) {
 	}
 
 	addParticipant(clientId, name);
-	state.sfuPeers.set(clientId, data.sfu === true);
 
 	// 老版本服务器上我们不知道自己的 clientId，加入者会把真实的 id 传过来
 	// On older servers we do not know our own clientId; the joiner reports the real one
@@ -617,8 +607,7 @@ function onJoinRequest(clientId, name, data) {
 		if (p.clientId === clientId) return;
 		others.push({
 			clientId: p.self ? (state.selfRealId || p.clientId) : p.clientId,
-			name: p.name,
-			sfu: state.sfuPeers.get(p.clientId) === true
+			name: p.name
 		});
 	});
 
@@ -642,9 +631,9 @@ function onJoinRequest(clientId, name, data) {
 
 	// 已经在 SFU 模式下：让新加入者一起切过来，并把我们的发布告诉他
 	if (state.transport === 'sfu') {
-		signal('sfu-start', { epoch: state.sfuEpoch }, clientId);
+		signal('sfu-start', {}, clientId);
 		if (state.sfuSessionId) {
-			signal('sfu-pub', { sfuSessionId: state.sfuSessionId, tracks: publishedTrackNames(), epoch: state.sfuEpoch }, clientId);
+			signal('sfu-pub', { sfuSessionId: state.sfuSessionId, tracks: publishedTrackNames() }, clientId);
 		}
 	} else {
 		maybeUpgradeToSfu();
@@ -663,7 +652,6 @@ function onRoster(clientId, data) {
 	peers.forEach((peer) => {
 		if (!peer || !peer.clientId || peer.clientId === myId()) return;
 		if (!state.participants.has(peer.clientId)) addParticipant(peer.clientId, peer.name);
-		state.sfuPeers.set(peer.clientId, peer.sfu === true);
 		if (state.transport !== 'sfu') connectTo(peer.clientId, peer.name);
 	});
 	maybeUpgradeToSfu();
@@ -677,7 +665,6 @@ function onPeerJoined(clientId, name, payload) {
 	const joinedId = (payload && payload.clientId) || clientId;
 	if (!joinedId || joinedId === myId()) return;
 	if (!state.participants.has(joinedId)) addParticipant(joinedId, (payload && payload.name) || name);
-	if (payload && typeof payload.sfu === 'boolean') state.sfuPeers.set(joinedId, payload.sfu);
 	updateHeader();
 	maybeUpgradeToSfu();
 }
@@ -698,37 +685,8 @@ async function connectTo(clientId, name) {
 /* ------------------------------------------------------------------ */
 /* SFU 传输层（3 人以上，上行只有 1 路）                                */
 /*                                                                     */
-/* 媒体帧在浏览器侧用 SFrame 加密后才交给 SFU，SFU 只转发密文；         */
-/* 密钥由房间密码 + 发布者 + 轨道名本地派生，全程不经过网络。           */
+/* 媒体由 SFU 中转，服务器侧能看到音视频（聊天/信令仍然端到端加密）。   */
 /* ------------------------------------------------------------------ */
-
-function roomSecret() {
-	const rd = getRoom();
-	return (rd && rd.password) || state.roomSecret || '';
-}
-
-function ctxKey(clientId, trackName, epoch) {
-	return `${clientId}:${trackName}:${epoch}`;
-}
-
-// 派生（并发去重）：已派生好的直接同步拿得到，ontrack 里必须能同步挂解密
-function ensureCtx(clientId, trackName, epoch) {
-	const key = ctxKey(clientId, trackName, epoch);
-	const cached = state.sfuCtx.get(key);
-	if (cached && cached.key) return Promise.resolve(cached);
-	if (cached && typeof cached.then === 'function') return cached;
-	const promise = deriveFrameKey({ secret: roomSecret(), senderId: `${clientId}:${trackName}`, epoch })
-		.then((ctx) => {
-			state.sfuCtx.set(key, ctx);
-			return ctx;
-		})
-		.catch((error) => {
-			state.sfuCtx.delete(key);
-			throw error;
-		});
-	state.sfuCtx.set(key, promise);
-	return promise;
-}
 
 function publishedTrackNames() {
 	const names = [];
@@ -740,38 +698,26 @@ function publishedTrackNames() {
 	return names;
 }
 
-// 是否满足整体切换条件：3 人以上、本机支持、所有人支持、之前没失败过
+// 是否满足整体切换条件：3 人以上、本次通话还没失败过
 function sfuWorthSwitching() {
 	if (state.transport === 'sfu' || state.sfuFailed) return false;
 	if (!state.isHost) return false;
-	if (state.participants.size < SFU_MIN_PARTICIPANTS) return false;
-	if (!sframeSupported()) return false;
-	if (!roomSecret()) return false;
-	let everyone = true;
-	state.sfuPeers.forEach((capable, cid) => {
-		if (cid === myId()) return;
-		if (!capable) everyone = false;
-	});
-	return everyone;
+	return state.participants.size >= SFU_MIN_PARTICIPANTS;
 }
 
 function maybeUpgradeToSfu() {
 	if (!inCall() || !sfuWorthSwitching()) return;
 	const others = Array.from(state.participants.keys()).filter((id) => id !== myId());
 	if (others.length < SFU_MIN_PARTICIPANTS - 1) return;
-	others.forEach((cid) => signal('sfu-start', { epoch: Date.now() }, cid));
+	others.forEach((cid) => signal('sfu-start', {}, cid));
 	beginSfu();
 }
 
 async function beginSfu() {
 	if (state.transport === 'sfu' || !inCall()) return;
-	if (!sframeSupported()) return;
 	state.transport = 'sfu';
-	state.sfuEpoch = Date.now();
 	state.subscribedTo.clear();
 	state.publications.clear();
-	state.sfuCtx.clear();
-	state.sfuDecrypt.clear();
 	state.remoteStreams.clear();
 	state.subscribeFailures = 0;
 	state.subscribeAt.clear();
@@ -786,8 +732,6 @@ async function beginSfu() {
 	});
 	setStatusText(t('call.sfu_switching', '切换到服务器中转…'));
 
-	const epoch = state.sfuEpoch;
-	const selfId = myId();
 	try {
 		const conn = new SfuConnection({
 			iceServers: getIceServers(),
@@ -799,18 +743,8 @@ async function beginSfu() {
 		});
 		state.sfu = conn;
 		if (state.localStream && state.localStream.getTracks().length > 0) {
-			// 先把两把密钥派生好，publish 时必须能同步挂加密
-			await ensureCtx(selfId, 'camera', epoch);
-			await ensureCtx(selfId, 'microphone', epoch);
 			if (!inCall() || state.transport !== 'sfu' || state.sfu !== conn) return;
-			await conn.publish(state.localStream, {
-				prepareSender: (sender, track, trackName) => {
-					const ctx = state.sfuCtx.get(ctxKey(selfId, trackName, epoch));
-					if (ctx && ctx.key) {
-						encryptSender(sender, ctx, { onError: (error) => console.warn('[sfu] encrypt', error) });
-					}
-				}
-			});
+			await conn.publish(state.localStream);
 		} else {
 			await conn.open();
 		}
@@ -818,7 +752,7 @@ async function beginSfu() {
 		announcePublication();
 		subscribePending();
 		startSfuWatch();
-		setStatusText(t('call.sfu_active', '服务器中转（端到端加密）'));
+		setStatusText(t('call.sfu_active', '服务器中转'));
 	} catch (error) {
 		console.warn('[sfu] begin failed', error);
 		fallbackToMesh(error && error.code);
@@ -829,8 +763,7 @@ function announcePublication(targetId = null) {
 	if (!state.sfuSessionId) return;
 	const payload = {
 		sfuSessionId: state.sfuSessionId,
-		tracks: publishedTrackNames(),
-		epoch: state.sfuEpoch
+		tracks: publishedTrackNames()
 	};
 	if (targetId) {
 		signal('sfu-pub', payload, targetId);
@@ -858,19 +791,14 @@ function onSfuPublication(clientId, name, data) {
 	if (!payload.sfuSessionId) return;
 	const tracks = Array.isArray(payload.tracks) ? payload.tracks.filter(Boolean) : [];
 	if (tracks.length === 0) return;
-	const epoch = payload.epoch || state.sfuEpoch;
 	state.publications.set(clientId, {
 		clientId,
 		name: name || 'Anonymous',
 		sfuSessionId: payload.sfuSessionId,
-		tracks,
-		epoch
+		tracks
 	});
 	if (!state.participants.has(clientId)) addParticipant(clientId, name);
-	// 先派生解密密钥，再订阅：ontrack 里必须能同步拿到 ctx
-	Promise.all(tracks.map((trackName) => ensureCtx(clientId, trackName, epoch)))
-		.then(() => subscribePending())
-		.catch((error) => console.warn('[sfu] derive key failed', error));
+	subscribePending();
 	updateHeader();
 }
 
@@ -1013,32 +941,6 @@ function handleSfuTrack(event) {
 	const clientId = event.clientId;
 	if (!clientId || clientId === myId()) return;
 	const pub = state.publications.get(clientId);
-	const epoch = pub ? pub.epoch : state.sfuEpoch;
-	// 轨道名以实际收到的 track.kind 为准：SFU 返回的 trackName 与 mid 的顺序
-	// 不一定可靠，按错的名字取密钥会导致解密全部失败（表现为 framesDecoded 一直是 0）
-	const kindName = event.track && event.track.kind === 'audio' ? 'microphone' : 'camera';
-	const trackName = kindName;
-	const ctx = state.sfuCtx.get(ctxKey(clientId, trackName, epoch));
-
-	// 找到这条 track 对应的 receiver：必须在 ontrack 里同步挂解密
-	if (state.sfu && state.sfu.pc && event.mid && !state.sfuDecrypt.has(event.mid)) {
-		const transceiver = state.sfu.pc.getTransceivers().find((item) => item.mid === event.mid);
-		const receiver = transceiver && transceiver.receiver;
-		if (receiver && ctx && ctx.key) {
-			try {
-				decryptReceiver(receiver, ctx, {
-					onKeyMissing: () => { if (pub) setTileState(clientId, t('call.tile_connecting', '连接中…')); }
-				});
-				// 后加的那批 m-line 会让浏览器对已有 transceiver 再触发一次 ontrack，
-				// 重复挂 createEncodedStreams 会抛错，这里记住已经挂过的
-				state.sfuDecrypt.add(event.mid);
-			} catch (error) {
-				console.warn('[sfu] attach decrypt failed', error);
-			}
-		} else if (receiver && !ctx) {
-			console.warn('[sfu] 缺少解密密钥上下文，画面会黑屏', clientId, trackName);
-		}
-	}
 	attachSfuTrack(clientId, event.track);
 	if (pub && pub.name && state.participants.has(clientId)) {
 		setTileState(clientId, '');
@@ -1053,9 +955,6 @@ function forgetPublication(clientId) {
 		stream.getTracks().forEach((track) => { try { track.stop(); } catch (error) { /* ignore */ } });
 		state.remoteStreams.delete(clientId);
 	}
-	Array.from(state.sfuCtx.keys()).forEach((key) => {
-		if (key.indexOf(clientId + ':') === 0) state.sfuCtx.delete(key);
-	});
 }
 
 function teardownSfu() {
@@ -1064,8 +963,6 @@ function teardownSfu() {
 	state.sfuSessionId = null;
 	state.publications.clear();
 	state.subscribedTo.clear();
-	state.sfuCtx.clear();
-	state.sfuDecrypt.clear();
 	state.remoteStreams.clear();
 	state.subscribeFailures = 0;
 	state.subscribeAt.clear();
@@ -1337,8 +1234,6 @@ function cleanupAll() {
 	teardownSfu();
 	state.transport = 'mesh';
 	state.sfuFailed = false;
-	state.sfuPeers.clear();
-	state.sfuEpoch = 0;
 	stopLocalStream();
 
 	state.tiles.forEach((tile) => tile.el && tile.el.remove());
