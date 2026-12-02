@@ -266,7 +266,11 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 }
 
 async function onOffer(clientId, name, data) {
-	if (state.transport === 'sfu') return;   // 已切到 SFU，不再接受点对点 offer
+	if (state.transport === 'sfu') {
+		// 对方已经退回点对点（说明 SFU 那条腿断了），我们也退回再处理这个 offer。
+		// 之前这里直接 return 会把 offer 丢掉，双方卡在“连接中…”再也起不来。
+		fallbackToMesh('peer_fallback');
+	}
 	if (!inCall() || (data.sessionId && data.sessionId !== state.sessionId)) {
 		signal('decline', { reason: 'busy' }, clientId, data.sessionId);
 		return;
