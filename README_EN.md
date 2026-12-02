@@ -1,67 +1,182 @@
 # NodeCrypt
 
-🌐 **[中文版 README](README.md)**
+**An open-source end-to-end encrypted chat room** — the server only relays ciphertext and never sees your messages.
 
-## 🚀 Deployment Instructions
+**[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
-### Method 1: One-Click Deploy to Cloudflare Workers
+## ✨ Features
 
-Click the button below for one-click deployment to Cloudflare Workers:
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button?projectName=NodeCrypt)](https://deploy.workers.cloudflare.com/?url=https://github.com/shuaiplus/NodeCrypt)
-> Note: This method creates a new project based on the main repository. Future updates to the main repository will not be automatically synchronized.
+- **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
+- **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
+- **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
+- **Rich messages**: images and files (batch upload), emoji, avatars, multiple themes, English and Chinese UI.
+- **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
+- **Floating call window**: shrink a call into a draggable pill and keep chatting; on phones the front/rear camera can be switched.
+- **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded.
+- **No account**: join with an anonymous nickname, nothing is registered or persisted.
 
-### Method 2: Auto-Sync Fork and Deploy (Recommended for Long-term Maintenance)
-1. First, fork this project to your own GitHub account.
-2. Open the Cloudflare Workers console, select "Import from GitHub," and choose your forked repository for deployment.
-> This project has built-in auto-sync workflow. After forking, no action is required. Updates from the main repository will automatically sync to your fork, and Cloudflare will automatically redeploy without manual maintenance.
+## 🚀 Quick Start
 
-### Method 3: Docker One-Click Deployment (Recommended for Self-hosting)
+### Live demo
+
+<https://chat.120985.xyz>
+
+### Deploy to Cloudflare Workers
+
+One-click deploy:
+
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button?projectName=NodeCrypt)](https://deploy.workers.cloudflare.com/?url=https://github.com/Jonymu/nodecrypt)
+
+Manual deploy:
 
 ```bash
-docker run -d --name nodecrypt -p 80:80 ghcr.io/shuaiplus/nodecrypt
+npm install
+npm run build    # build the frontend into dist/
+npm run deploy   # deploy the Worker + static assets
 ```
 
-Access http://localhost:80
+You need Node.js 18+ and a Cloudflare account (`npx wrangler login`). Calls with 3+ participants also need two secrets for the SFU relay — see "Enabling the SFU" below.
 
-### Method 4: Local Development Deployment
-After cloning the project and installing dependencies, use `npm run dev` to start the development server.
-Use `npm run deploy` to deploy to Cloudflare Workers.
+Alternatively, use "Import from GitHub" in the Cloudflare dashboard with your own fork; every push then rebuilds and deploys automatically.
+
+### Local development
+
+```bash
+npm install
+npm run build
+npm run dev     # wrangler dev, http://localhost:8787 by default
+```
+
+Browsers only allow `getUserMedia` in a **secure context** (HTTPS or localhost), so develop on `localhost`.
+
+### Docker
+
+```bash
+docker build -t nodecrypt .
+docker run -d --name nodecrypt -p 80:80 nodecrypt
+```
+
+The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh.
 
 ## 📝 Project Introduction
 
-NodeCrypt is a truly end-to-end encrypted chat system that implements a complete zero-knowledge architecture. The entire system design ensures that servers, network intermediaries, and even system administrators cannot access any plaintext message content. All encryption and decryption operations are performed locally on the client side, with the server serving only as a blind relay for encrypted data.
+NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowledge architecture: servers, network intermediaries and even administrators cannot obtain any plaintext message content. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
+
+This project is a derivative of [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt).
 
 ### System Architecture
-- **Frontend**: ES6+ modular JavaScript, no framework dependencies
+
+- **Frontend**: ES6+ modular JavaScript, no framework
 - **Backend**: Cloudflare Workers + Durable Objects
-- **Communication**: Real-time bidirectional WebSocket communication
-- **Build**: Vite modern build tool
+- **Transport**: WebSocket, bidirectional in real time
+- **Build**: Vite
+
+## 🔐 Zero-Knowledge Architecture
+
+### Core Principles
+
+- **Blind relay**: the server can never decrypt message content, it only forwards ciphertext
+- **No database**: nothing is persisted; all data lives in memory temporarily
+- **End-to-end encryption**: messages are encrypted from sender to receiver, no hop in between can decrypt them
+- **Forward secrecy**: no historical ciphertext exists to be recovered, so a leaked key cannot expose earlier messages
+- **Anonymous**: no real identity required, temporary anonymous chat is supported
+
+### Privacy Protection
+
+- **Live member list**: the online list is fully transparent and every join or leave is announced to all members in real time
+- **No history for newcomers**: the server keeps no messages, so a new member cannot see earlier chat
+- **Encrypted private chat**: clicking an avatar starts an end-to-end encrypted 1:1 conversation invisible to the rest of the room
+
+### Room Password Mechanism
+
+The room password acts as a **key derivation factor**: `Final Shared Key = ECDH_Shared_Key XOR SHA256(Room Password)`
+
+- **Password isolation**: rooms with different passwords cannot decrypt each other's messages
+- **Server blind spot**: the server can never learn the room password
+
+### Three-Layer Security
+
+#### Layer 1: RSA-2048 server identity
+
+- The server generates a temporary RSA-2048 key pair on startup and rotates it every 24 hours
+- Clients verify the server public key on connect, preventing man-in-the-middle attacks
+- The private key only exists in server memory and is never persisted
+
+#### Layer 2: ECDH-P384 key agreement
+
+- Every client generates an independent elliptic-curve key pair (P-384)
+- Clients establish a shared key with the server through ECDH
+- Each client has its own encrypted channel to the server
+
+#### Layer 3: Hybrid symmetric encryption
+
+- **Client to server**: AES-256-CBC for control messages
+- **Client to client**: ChaCha20 for the actual chat content
+- Every message uses an independent IV and nonce
+
+## 🔄 Complete Encryption Flow
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    participant O as Other Clients
+
+    Note over C,S: Phase 1: Server identity authentication (RSA-2048)
+    C->>S: WebSocket connection
+    S->>C: RSA-2048 public key
+
+    Note over C,S: Phase 2: Client-server key exchange (P-384 ECDH)
+    C->>S: P-384 ECDH public key
+    S->>C: P-384 public key + RSA signature
+    Note over C: Verify signature and derive AES-256 key
+    Note over S: Derive AES-256 key from P-384 ECDH
+
+    Note over C,S: Phase 3: Room authentication
+    C->>S: Join request (room hash, AES-256 encrypted)
+    Note over S: Add client to room/channel
+    S->>C: Member list (other client IDs, encrypted)
+
+    Note over C,O: Phase 4: Inter-client key exchange (Curve25519)
+    Note over C: Generate a Curve25519 key pair per member
+    C->>S: Curve25519 public key bundle (AES-256 encrypted)
+    S->>O: Forward client C's public key
+    O->>S: Return other clients' Curve25519 public keys
+    S->>C: Forward other clients' public keys
+
+    Note over C,O: Phase 5: Password-enhanced key derivation
+    Note over C: Client key = ECDH_Curve25519(own private, peer public) XOR SHA256(password)
+    Note over O: Client key = ECDH_Curve25519(own private, peer public) XOR SHA256(password)
+
+    Note over C,O: Phase 6: Identity authentication
+    C->>S: Username (ChaCha20 encrypted with client key)
+    S->>O: Forward encrypted username
+    O->>S: Username (ChaCha20 encrypted with client key)
+    S->>C: Forward encrypted username
+    Note over C,O: Both clients now verify each other's identity
+
+    Note over C,O: Phase 7: Secure message transmission (double layer)
+    Note over C: 1. ChaCha20(message)<br/>2. AES-256(transport wrapper)
+    C->>S: Double-layer encrypted message
+    Note over S: Decrypt AES-256 transport layer<br/>Extract ChaCha20 payload<br/>Cannot decrypt the content
+    S->>O: Forward ChaCha20 payload
+    Note over O: Decrypt AES-256 transport layer<br/>ChaCha20 yields the message
+```
 
 ## 📞 Voice / Video Calls
 
 Two buttons next to the message input: **Voice call** and **Video call** (WebRTC).
 
 - **1:1 and group calls**: in a two-member room the other member is called directly; with 3+ members a multi-select picker appears. You can also mark the call as **Open**, which shows a "Join call" banner to everyone in the room (mesh limit: 6 participants).
-- **Explicit consent**: the callee sees an incoming-call card and media permissions are requested only after pressing Accept.
+- **Explicit consent**: the callee sees an incoming-call card, and media permissions are requested only after pressing Accept.
 - **Open calls**: non-participants see a floating banner with the host and participant count and can join or dismiss it at any time.
 - **Host**: the person who starts the call; when the host hangs up the whole call ends, while other members just leave.
-- **Signaling**: SDP / ICE travel through NodeCrypt's existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
+- **Signaling**: SDP / ICE travel through the existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
 - **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
-- **Camera flip**: on phones the button is always offered for video calls and switches front/back through `facingMode` (no dependency on device enumeration, so it works even when Chrome reports a single camera); the swap uses `replaceTrack` — no renegotiation, no interruption. The local preview is mirrored only for the front camera (the rear view is no longer flipped). On desktop it appears only when more than one camera exists.
-- **Rejoin**: after hanging up or declining, a "rejoin" banner stays **at the top of the page** (under the header) for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
-- Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
-
-## 💾 Local chat history
-
-Chat messages used to live only in memory and vanished on refresh. They can now be kept in the browser:
-
-- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with name, nickname, last visit, message count and the last message preview — one click enters the room; entries can be removed one by one or cleared entirely;
-- Per-room history is stored in `localStorage` (`nodecrypt_history_v1`), so refresh, closing the tab, or restarting the browser keeps it;
-- Records are keyed by room + nickname, so two accounts in the same browser do not overwrite each other;
-- To stay inside the ~5 MB quota: max 120 messages and ~120 KB of text per room, and images/files are reduced to a `[image]` / `[file] filename` placeholder;
-- Everything stays **on this device** and is never uploaded; clearing browser data removes it. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
+- **Camera flip**: on phones the button is always offered for video calls and switches front/rear through `facingMode` (no dependency on device enumeration, so it works even when the browser reports a single camera). The swap uses `replaceTrack` — no renegotiation, no interruption. Only the front preview is mirrored; the rear view keeps its real orientation.
+- **Rejoin**: after hanging up or declining, a "rejoin" banner stays **at the top of the page** (under the header) for as long as the call is running — open calls rejoin directly, invited calls ask the host to invite again.
 
 ### 3+ participants: SFU relay
 
@@ -74,7 +189,7 @@ Mesh upload grows with the participant count (6 people ≈ 5 upstream streams), 
 
 The host triggers the switch and everyone follows; video keeps playing (the status line briefly shows "switching to server relay").
 
-**Privacy boundary (important)**: an SFU terminates DTLS-SRTP, so the **server side can see the audio/video**.
+**Privacy boundary (important)**: an SFU terminates DTLS-SRTP, so the **server side can see the audio and video**.
 
 | Content | 1:1 direct | 3+ (SFU relay) |
 |---|---|---|
@@ -82,12 +197,12 @@ The host triggers the switch and everyone follows; video keeps playing (the stat
 | Call signaling (SDP/ICE) | end-to-end encrypted | end-to-end encrypted |
 | Media | end-to-end encrypted (P2P) | **relayed through the server, visible to it** |
 
-An earlier revision encrypted media frames in the browser (SFrame) to keep the server out of the media path. In real three-client calls that produced "ciphertext decrypts fine but the video never decodes" on some receivers, leaving people with a black tile, so it has been **removed entirely**. Call media for 3+ now goes through the SFU unencrypted; keep a call at 2 participants if media must never touch the server.
+In other words, 3+ trades upload bandwidth for media passing through the server. If media must never touch the server, keep the call at 2 participants. (Browser-side frame encryption leaves some receivers unable to decode the video, so it is not used.)
 
 #### Enabling the SFU (Cloudflare Realtime)
 
 1. Create a **Realtime** application in the Cloudflare dashboard and note its App ID / App Secret.
-2. Store both as secrets (the App Secret stays server-side; it never reaches the browser):
+2. Store both as secrets (the App Secret stays server-side, it never reaches the browser):
 
 ```bash
 wrangler secret put CF_REALTIME_APP_ID
@@ -96,11 +211,11 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 3. Deploy again: `npm run deploy`.
 
-The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker (an HTTP service cannot handle UDP media) — it flows between the browser and the Cloudflare edge.
+The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker (an HTTP service cannot carry UDP media) — it flows between the browser and the Cloudflare edge.
 
 #### Automatic fallback
 
-In all of these cases the call falls back to mesh without dropping (only the upload grows) and prints one system message:
+In all of these cases the call falls back to mesh without dropping (only the upload grows) and appends one system message:
 
 - the two secrets above are not configured (`/api/sfu/*` returns 501)
 - Cloudflare returns an error or the network fails
@@ -109,14 +224,14 @@ In all of these cases the call falls back to mesh without dropping (only the upl
 
 #### Compatibility and limits
 
-- Any modern WebRTC browser can use the SFU relay (no `Insertable Streams` requirement any more).
-- The SFU does not transcode, it only forwards RTP payloads, so there is no server-side recording/transcoding.
+- Any modern WebRTC browser can use the SFU relay (no `Insertable Streams` requirement).
+- The SFU does not transcode, it only forwards RTP payloads, so there is no server-side transcoding or recording.
 - Upload is saved; **download is still N−1 streams** (you still receive everyone).
-- The real Cloudflare edge path needs one live test after you configure the secrets; the local dev server has no SFU, so it always takes the fallback.
+- The local dev server has no SFU, so it always takes the fallback; test the real path once after configuring the secrets.
 
 ### TURN for symmetric NAT
 
-Only public STUN servers are configured by default; peers behind symmetric NAT or strict firewalls may fail to connect. Configure your own TURN server from the browser console (stored in localStorage, refresh afterwards):
+Only public STUN servers are configured by default, so peers behind symmetric NAT or strict firewalls may fail to connect. Configure your own TURN server from the browser console (stored in localStorage, refresh afterwards):
 
 ```js
 localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
@@ -127,142 +242,56 @@ localStorage.setItem('nodecrypt_ice_servers', JSON.stringify([
 
 Reset: `localStorage.removeItem('nodecrypt_ice_servers')`.
 
-> Group calls use a mesh topology, so upstream bandwidth grows with the number of participants — keep it to 4-6 people. Call events are not persisted as chat history, only a system notice is appended.
-
 ### Troubleshooting: the other side gets no incoming call
 
 - Call invites are point-to-point encrypted messages, so both sides must already be securely connected (each sees the other in the room).
-- Deploy `worker/index.js` together with the frontend (`npm run deploy`): the new server tells every client its own id with the member list, which the invite needs to carry the correct host information. A client-only update still works (the client falls back automatically), but keeping both in sync is recommended.
+- Deploy `worker/index.js` together with the frontend (`npm run deploy`). A client-only update still works, but keeping both in sync is recommended.
 - If either side is still on an old page, reload it so the new code is loaded.
 
-## 🔐 Zero-Knowledge Architecture Design
+## 💾 Local Chat History
 
-### Core Principles
-- **Server Blind Relay**: The server can never decrypt message content, only responsible for encrypted data relay
-- **No Database Storage**: The system does not use any persistent storage; all data exists only temporarily in memory
-- **End-to-End Encryption**: Messages are encrypted from sender to receiver throughout the entire process; no intermediary can decrypt them
-- **Forward Secrecy**: Even if keys are compromised, historical messages cannot be decrypted because there are no historical messages at all
-- **Anonymous Communication**: Users do not need to register real identities; supports temporary anonymous chat
-- **Rich Experience**: Support for sending images and files, with optional themes and languages
+Chat messages live in memory by default; browser-local saving can be enabled:
 
-### Privacy Protection Mechanisms
-
-- **Real-time Member Notifications**: The room online list is completely transparent; any member joining or leaving will notify all members in real-time
-- **No Historical Messages**: Newly joined users cannot see any historical chat records
-- **Private Chat Encryption**: Clicking on a user's avatar can initiate end-to-end encrypted private conversations that are completely invisible to other room members
-
-### Room Password Mechanism
-
-Room passwords serve as **key derivation factors** in end-to-end encryption: `Final Shared Key = ECDH_Shared_Key XOR SHA256(Room Password)`
-
-- **Password Error Isolation**: Rooms with different passwords cannot decrypt each other's messages
-- **Server Blind Spot**: The server can never know the room password
-
-### Three-Layer Security System
-
-#### Layer 1: RSA-2048 Server Identity Authentication
-- Server generates temporary RSA-2048 key pairs on startup, automatically rotated every 24 hours
-- Client verifies server public key on connection to prevent man-in-the-middle attacks
-- Private keys exist only in server memory and are never persistently stored
-
-#### Layer 2: ECDH-P384 Key Agreement
-- Each client generates independent elliptic curve key pairs (P-384 curve)
-- Establishes shared keys through Elliptic Curve Diffie-Hellman key exchange protocol
-- Each client has an independent encrypted channel with the server
-
-#### Layer 3: Hybrid Symmetric Encryption
-- **Server Communication**: Uses AES-256-CBC to encrypt control messages between client and server
-- **Client Communication**: Uses ChaCha20 to encrypt actual chat content between clients
-- Each message uses independent initialization vectors (IV) and nonces
-
-## 🔄 Complete Encryption Process
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as Server
-    participant O as Other Clients
-
-    Note over C,S: Phase 1: Server Identity Authentication (RSA-2048)
-    C->>S: WebSocket Connection
-    S->>C: RSA-2048 Public Key
-    
-    Note over C,S: Phase 2: Client-Server Key Exchange (P-384 ECDH)
-    C->>S: P-384 ECDH Public Key
-    S->>C: P-384 Public Key + RSA Signature
-    Note over C: Verify RSA signature and derive AES-256 key
-    Note over S: Derive AES-256 key from P-384 ECDH
-    
-    Note over C,S: Phase 3: Room Authentication
-    C->>S: Join Request (Room Hash, AES-256 encrypted)
-    Note over S: Add client to room/channel
-    S->>C: Member List (Other client IDs, encrypted)
-    
-    Note over C,O: Phase 4: Inter-Client Key Exchange (Curve25519)
-    Note over C: Generate Curve25519 key pair for each member
-    C->>S: Curve25519 Public Key Bundle (AES-256 encrypted)
-    S->>O: Forward Client C's public key
-    O->>S: Return other clients' Curve25519 public keys
-    S->>C: Forward other clients' public keys
-    
-    Note over C,O: Phase 5: Password-Enhanced Key Derivation
-    Note over C: Client Key = ECDH_Curve25519(own private key, other's public key) XOR SHA256(password)
-    Note over O: Client Key = ECDH_Curve25519(own private key, other's public key) XOR SHA256(password)
-    
-    Note over C,O: Phase 6: Identity Authentication
-    C->>S: Username (ChaCha20 encrypted with client key)
-    S->>O: Forward encrypted username
-    O->>S: Username (ChaCha20 encrypted with client key)
-    S->>C: Forward encrypted username
-    Note over C,O: Both clients now verify each other's identity
-    
-    Note over C,O: Phase 7: Secure Message Transmission (Double-layer encryption)
-    Note over C: 1. ChaCha20 encrypt(message content)<br/>2. AES-256 encrypt(transport layer wrapper)
-    C->>S: Double-layer encrypted message
-    Note over S: Decrypt AES-256 transport layer<br/>Extract ChaCha20 encrypted data<br/>Cannot decrypt message content
-    S->>O: Forward ChaCha20 encrypted data
-    Note over O: Decrypt AES-256 transport layer<br/>ChaCha20 decrypt to get message content
-```
+- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with room name, nickname, last visit, message count and last message preview — one click enters the room. Entries can be removed one by one or cleared entirely.
+- Each room is stored in `localStorage` (`nodecrypt_history_v1`), so refresh, closing the tab or restarting the browser keeps it.
+- Records are keyed by room + nickname, so two accounts in the same browser do not overwrite each other.
+- To stay inside the ~5 MB quota: max 120 messages and ~120 KB of text per room; images and files are reduced to a `[image]` / `[file] filename` placeholder.
+- Everything stays **on this device** and is never uploaded; clearing browser data removes it. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
 
 ## 🛠️ Technical Implementation
 
-- **Web Cryptography API**: Native browser encryption implementation with hardware acceleration
-- **elliptic.js**: Elliptic curve cryptography library implementing Curve25519 and P-384
-- **aes-js**: Pure JavaScript AES implementation supporting multiple modes
-- **js-chacha20**: JavaScript implementation of ChaCha20 stream cipher
-- **js-sha256**: SHA-256 hash algorithm implementation
+- **Web Cryptography API**: native browser crypto with hardware acceleration
+- **elliptic.js**: elliptic-curve cryptography, Curve25519 and P-384
+- **aes-js**: pure JavaScript AES with multiple modes
+- **js-chacha20**: ChaCha20 stream cipher in JavaScript
+- **js-sha256**: SHA-256 implementation
 
 ## 🔬 Security Verification
 
-### Encryption Process Verification
-Users can observe the complete encryption and decryption process through browser developer tools to verify that messages are indeed encrypted during transmission.
-
-### Network Traffic Analysis
-Network packet capture tools can verify that all WebSocket transmitted data is unreadable encrypted content.
-
-### Code Security Audit
-All encryption-related code is completely open source, using standard cryptographic algorithms. Security researchers are welcome to conduct independent audits.
+- **Encryption process**: browser devtools expose the full encrypt/decrypt path, confirming messages are ciphertext in transit.
+- **Traffic analysis**: packet captures show that all WebSocket payloads are unreadable ciphertext.
+- **Code audit**: all cryptography is open source and uses standard algorithms; independent audits are welcome.
 
 ## ⚠️ Security Recommendations
 
-- **Use Strong Room Passwords**: Room passwords directly affect end-to-end encryption strength; complex passwords are recommended
-- **Password Confidentiality**: If a room password is leaked, all communication content in that room may be decrypted
-- **Use Latest Modern Browsers**: Ensure security and performance of cryptographic APIs
+- **Use a strong room password**: it directly determines end-to-end encryption strength.
+- **Keep it secret**: if the room password leaks, that room's traffic can be decrypted.
+- **Use a current browser**: for the security and performance of the crypto APIs.
 
 ## 🤝 Security Contributions
 
-Security researchers are welcome to report vulnerabilities and conduct security audits. Critical security issues will be fixed within 24 hours.
+Security researchers are welcome to report vulnerabilities and audit the code. Critical issues are fixed within 24 hours.
 
-## 📄 Open Source License
+## 📄 License
 
-This project uses the ISC open source license.
+ISC, see [LICENSE](LICENSE).
 
 ## ⚠️ Disclaimer
 
-This project is for educational and technical research purposes only and must not be used for any illegal or criminal activities. Users should comply with the relevant laws and regulations of their country and region. The project author assumes no legal responsibility for any consequences arising from the use of this software. Please use this project legally and compliantly.
+This project is for learning and technical research only and must not be used for illegal activity. Users must comply with the laws and regulations of their jurisdiction. The author accepts no liability for consequences arising from use of this software.
 
 ---
 
-**NodeCrypt** - True End-to-End Encrypted Communication 🔐
+**NodeCrypt** — truly end-to-end encrypted communication 🔐
 
-*"In the digital age, encryption is the last line of defense for privacy"*
+*"In the digital age, encryption is the last line of defense for privacy."*
