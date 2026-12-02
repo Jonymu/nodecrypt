@@ -414,7 +414,7 @@
 .nc-call-banner {
 	position: fixed;
 	left: 50%;
-	bottom: 96px;
+	top: calc(72px + env(safe-area-inset-top, 0px));
 	transform: translateX(-50%);
 	z-index: 8500;
 	display: flex;
@@ -691,7 +691,7 @@
 	}
 
 	.nc-call-banner {
-		bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+		top: calc(76px + env(safe-area-inset-top, 0px));
 	}
 
 	.nc-call-banner-text {

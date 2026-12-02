@@ -50,14 +50,14 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
 - **Camera flip**: on phones the button is always offered for video calls and switches front/back through `facingMode` (no dependency on device enumeration, so it works even when Chrome reports a single camera); the swap uses `replaceTrack` — no renegotiation, no interruption. On desktop it appears only when more than one camera exists.
-- **Rejoin**: after hanging up or declining, the banner keeps a "rejoin" entry for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
+- **Rejoin**: after hanging up or declining, a "rejoin" banner stays **at the top of the page** (under the header) for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
 
 ## 💾 Local chat history
 
 Chat messages used to live only in memory and vanished on refresh. They can now be kept in the browser:
 
-- The login page lists **Recently visited** rooms (name, nickname, last visit, message count) — one click re-enters with the password filled in;
+- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with name, nickname, last visit, message count and the last message preview — one click enters the room; entries can be removed one by one or cleared entirely;
 - Per-room history is stored in `localStorage` (`nodecrypt_history_v1`), so refresh, closing the tab, or restarting the browser keeps it;
 - Records are keyed by room + nickname, so two accounts in the same browser do not overwrite each other;
 - To stay inside the ~5 MB quota: max 120 messages and ~120 KB of text per room, and images/files are reduced to a `[image]` / `[file] filename` placeholder;

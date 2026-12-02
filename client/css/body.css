@@ -172,6 +172,21 @@ body {
     flex-direction: column;
 }
 
+/* 登录页：多了“最近进入”列表后内容可能超过一屏，允许滚动 */
+body.login-page {
+	height: auto;
+	min-height: 100vh;
+	overflow-y: auto;
+	overflow-x: hidden;
+	justify-content: flex-start;
+	padding: 18px 0 30px;
+	box-sizing: border-box;
+}
+
+.flip-card {
+	flex-shrink: 0;
+}
+
 .login-container h1 {
 	font-size: 2.2rem;
 	font-weight: 700;
