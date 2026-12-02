@@ -26,6 +26,10 @@ const RING_TIMEOUT_MS = 60000;   // 被邀请方等待接听
 const JOIN_TIMEOUT_MS = 15000;   // 加入者等待房主名单
 const PUBLIC_BANNER_ID = 'nc-call-banner';
 const SFU_MIN_PARTICIPANTS = 3;   // 3 人起才值得切换到 SFU（2 人直连最省）
+const MESH_SOFT_LIMIT = 4;        // 点对点兜底时超过这个人数提示上行压力
+const SFU_RETRY_COOLDOWN_MS = 30000;
+const SFU_MAX_ATTEMPTS = 3;
+const VIDEO_BITRATE_LADDER = { 2: 1200000, 3: 900000, 4: 700000, 5: 550000, 6: 450000 };
 
 const DEFAULT_ICE_SERVERS = [
 	{ urls: 'stun:stun.cloudflare.com:3478' },
@@ -62,7 +66,12 @@ const state = {
 	transport: 'mesh',       // mesh | sfu
 	sfu: null,               // SfuConnection
 	sfuSessionId: null,
-	sfuFailed: false,        // 本次通话是否已经回退过（避免反复重试）
+	sfuFailed: false,        // 当前是否处于回退状态
+	sfuFailedAt: 0,          // 上次回退时间（冷却后允许再试）
+	sfuAttempts: 0,         // 本次通话已尝试切换 SFU 的次数
+	sfuRetryTimer: null,     // 冷却后重试切换
+	sfuDecoded: new Set(),   // 已经解出画面的 mid（看门狗不再重复检查）
+	meshWarned: false,       // 是否提示过点对点人数偏多
 	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[] }
 	subscribedTo: new Set(), // 已订阅的 clientId
 	subscribing: false,      // 订阅进行中（防重复订阅）
@@ -139,6 +148,49 @@ function getIceServers() {
 		console.warn('[webrtc] invalid nodecrypt_ice_servers config', error);
 	}
 	return DEFAULT_ICE_SERVERS;
+}
+
+function isMobileDevice() {
+	return typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+}
+
+// 目标码率：人数越多单路越小；页面在后台时进一步压低，省电省流量
+function targetVideoBitrate() {
+	if (typeof document !== 'undefined' && document.hidden) return 200000;
+	const count = state.participants.size || 2;
+	const counts = Object.keys(VIDEO_BITRATE_LADDER).map(Number).sort((a, b) => a - b);
+	let bitrate = VIDEO_BITRATE_LADDER[counts[counts.length - 1]];
+	for (const limit of counts) {
+		if (count <= limit) { bitrate = VIDEO_BITRATE_LADDER[limit]; break; }
+	}
+	return bitrate;
+}
+
+// 给视频发送端套上码率上限（语音不动，让 Opus 自己按网络调整）
+function applySenderLimits(sender, track) {
+	if (!track || track.kind !== 'video') return;
+	try { if ('contentHint' in track) track.contentHint = 'motion'; } catch (error) { /* 老浏览器不支持 */ }
+	if (!sender || typeof sender.getParameters !== 'function') return;
+	let params = null;
+	try { params = sender.getParameters(); } catch (error) { return; }
+	if (!params || !Array.isArray(params.encodings) || params.encodings.length === 0) return;
+	const maxBitrate = targetVideoBitrate();
+	if (params.encodings.every((encoding) => encoding.maxBitrate === maxBitrate)) return;
+	params.encodings.forEach((encoding) => { encoding.maxBitrate = maxBitrate; });
+	try { sender.setParameters(params).catch(() => {}); } catch (error) { /* 有些浏览器只读 */ }
+}
+
+// 人数变化 / 前后台切换后刷新所有发送端
+function refreshSenderLimits() {
+	const pcs = [];
+	if (state.sfu && state.sfu.pc) pcs.push(state.sfu.pc);
+	state.participants.forEach((p) => { if (p && p.pc) pcs.push(p.pc); });
+	pcs.forEach((pc) => {
+		if (!pc || typeof pc.getSenders !== 'function') return;
+		pc.getSenders().forEach((sender) => {
+			if (sender && sender.track) applySenderLimits(sender, sender.track);
+		});
+	});
 }
 
 function formatDuration(ms) {
@@ -700,9 +752,15 @@ function publishedTrackNames() {
 
 // 是否满足整体切换条件：3 人以上、本次通话还没失败过
 function sfuWorthSwitching() {
-	if (state.transport === 'sfu' || state.sfuFailed) return false;
+	if (state.transport === 'sfu') return false;
 	if (!state.isHost) return false;
-	return state.participants.size >= SFU_MIN_PARTICIPANTS;
+	if (state.participants.size < SFU_MIN_PARTICIPANTS) return false;
+	if (state.sfuFailed) {
+		// 上一次失败会进入冷却；冷却过了再试一次，避免一次抖动整通都退不回来
+		if (state.sfuAttempts >= SFU_MAX_ATTEMPTS) return false;
+		if (Date.now() - (state.sfuFailedAt || 0) < SFU_RETRY_COOLDOWN_MS) return false;
+	}
+	return true;
 }
 
 function maybeUpgradeToSfu() {
@@ -716,20 +774,16 @@ function maybeUpgradeToSfu() {
 async function beginSfu() {
 	if (state.transport === 'sfu' || !inCall()) return;
 	state.transport = 'sfu';
+	state.sfuFailed = false;
+	state.sfuAttempts = (state.sfuAttempts || 0) + 1;
 	state.subscribedTo.clear();
 	state.publications.clear();
 	state.remoteStreams.clear();
+	state.sfuDecoded.clear();
 	state.subscribeFailures = 0;
 	state.subscribeAt.clear();
 	if (state.subscribeTimer) { clearTimeout(state.subscribeTimer); state.subscribeTimer = null; }
 	stopSfuWatch();
-
-	// 断开点对点直连（保留参与者、画面元素和计时器）
-	Array.from(state.participants.keys()).forEach((cid) => {
-		if (cid === myId()) return;
-		const p = state.participants.get(cid);
-		if (p && p.pc) closePeer(cid);
-	});
 	setStatusText(t('call.sfu_switching', '切换到服务器中转…'));
 
 	try {
@@ -749,10 +803,17 @@ async function beginSfu() {
 			await conn.open();
 		}
 		state.sfuSessionId = conn.sessionId;
+		// 先建后拆：SFU 上行就绪后再断点对点直连，切换期间画面不黑
+		Array.from(state.participants.keys()).forEach((cid) => {
+			if (cid === myId()) return;
+			const p = state.participants.get(cid);
+			if (p && p.pc) closePeer(cid);
+		});
+		refreshSenderLimits();
 		announcePublication();
 		subscribePending();
 		startSfuWatch();
-		setStatusText(t('call.sfu_active', '服务器中转'));
+		setStatusText(t('call.sfu_active', '服务器中转（服务器可见音视频）'));
 	} catch (error) {
 		console.warn('[sfu] begin failed', error);
 		fallbackToMesh(error && error.code);
@@ -857,9 +918,6 @@ async function subscribePending() {
 				console.warn('[sfu] subscribe failed', next.clientId, error && error.message, error && error.detail);
 				scheduleSubscribeRetry();
 			}
-			// 相隔太近的两次协商，SFU 有时会给出空应答（见 scheduleSubscribeRetry），
-			// 稍微让一下，代价只有 100 多毫秒
-			await new Promise((resolve) => setTimeout(resolve, 120));
 		}
 		maybeStartTimer();
 	} finally {
@@ -870,7 +928,7 @@ async function subscribePending() {
 // 远端画面卡住时自救：SFU 订阅成功、密文也在来，但解码器一帧都没出（framesDecoded 一直是 0），
 // 说明这一路转发出问题了。重订一次就能恢复，所以这里盯着那些“有字节没画面”的轨道，
 // 超过 SFU_STALL_MS 还不出画面就整通退回点对点，保证每个人都能看到。
-const SFU_STALL_MS = 5000;
+const SFU_STALL_MS = 3500;
 
 function clientIdForTrackId(trackId) {
 	let found = null;
@@ -892,7 +950,8 @@ async function watchSfuTracks() {
 		stats.forEach((item) => {
 			if (item.type !== 'inbound-rtp' || item.kind !== 'video') return;
 			if (!item.trackIdentifier || item.mid === undefined || item.mid === null) return;
-			if ((item.framesDecoded || 0) > 0) return;              // 已经在出画面
+			if ((item.framesDecoded || 0) > 0) { state.sfuDecoded.add(item.mid); return; } // 已经在出画面
+			if (state.sfuDecoded.has(item.mid)) return;             // 之前出过画面，不再重复检查
 			if ((item.bytesReceived || 0) < 4000) return;           // 还没开始收，正常
 			stuck.push({ mid: item.mid, trackId: item.trackIdentifier });
 		});
@@ -916,7 +975,7 @@ async function watchSfuTracks() {
 
 function startSfuWatch() {
 	if (state.sfuWatchTimer) return;
-	state.sfuWatchTimer = setInterval(() => { watchSfuTracks(); }, 2500);
+	state.sfuWatchTimer = setInterval(() => { watchSfuTracks(); }, 1500);
 }
 
 function stopSfuWatch() {
@@ -972,11 +1031,24 @@ function teardownSfu() {
 }
 
 // 回退：SFU 不可用时退回点对点，功能不停，只是上行变大
+function noteSfuFallback(reason) {
+	// 只统计原因计数，方便排查是哪类失败占多数（不涉及通话内容）
+	try {
+		const key = 'nodecrypt_sfu_fallbacks';
+		const counts = JSON.parse(localStorage.getItem(key) || '{}');
+		const label = reason || 'unknown';
+		counts[label] = (counts[label] || 0) + 1;
+		localStorage.setItem(key, JSON.stringify(counts));
+	} catch (error) { /* 隐私模式写不了，忽略 */ }
+}
+
 function fallbackToMesh(reason) {
 	if (state.transport !== 'sfu') return;
 	teardownSfu();
 	state.transport = 'mesh';
 	state.sfuFailed = true;
+	state.sfuFailedAt = Date.now();
+	noteSfuFallback(reason);
 	systemMsg(t('call.sfu_fallback', '服务器中转不可用，已切换为点对点直连（上行会变大）'));
 	if (reason) console.warn('[sfu] fallback:', reason);
 	// 只让主持人重建，避免双方同时 offer
@@ -986,6 +1058,13 @@ function fallbackToMesh(reason) {
 			connectTo(cid, p.name);
 		});
 	}
+	// 冷却后如果人还在，允许再试一次 SFU（避免一次抖动整通都退不回来）
+	if (state.sfuRetryTimer) clearTimeout(state.sfuRetryTimer);
+	state.sfuRetryTimer = setTimeout(() => {
+		state.sfuRetryTimer = null;
+		if (!inCall() || state.transport !== 'mesh') return;
+		maybeUpgradeToSfu();
+	}, SFU_RETRY_COOLDOWN_MS + 500);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1090,11 +1169,14 @@ function ensurePeer(clientId, name) {
 				p.connected = true;
 				setTileState(clientId, '');
 				maybeStartTimer();
-				setStatusText(t('call.connected', '通话中'));
+				setStatusText(state.transport === 'mesh' && state.participants.size > 0
+					? t('call.connected_p2p', '点对点直连（端到端加密）')
+					: t('call.connected', '通话中'));
 				break;
 			case 'failed':
 				p.connected = false;
 				setTileState(clientId, t('call.tile_failed', '连接中断'));
+				attemptIceRestart(clientId);
 				break;
 			case 'disconnected':
 				p.connected = false;
@@ -1107,11 +1189,39 @@ function ensurePeer(clientId, name) {
 
 	if (state.localStream) {
 		state.localStream.getTracks().forEach(track => pc.addTrack(track, state.localStream));
+		if (typeof pc.getSenders === 'function') {
+			pc.getSenders().forEach((sender) => { if (sender && sender.track) applySenderLimits(sender, sender.track); });
+		}
 	}
 
 	ensureTile(clientId, p.name, false);
 	updateHeader();
 	return p;
+}
+
+// 点对点连接断了先尝试 ICE 重启，比让用户重新进通话便宜得多
+function attemptIceRestart(clientId) {
+	if (state.transport !== 'mesh' || !inCall()) return;
+	const p = state.participants.get(clientId);
+	if (!p || !p.pc) return;
+	const pc = p.pc;
+	if (pc.signalingState !== 'stable') return;
+	if (p.restartTimer) return;
+	// 固定由 id 较小的一方发起，避免两边同时 offer 打架
+	if (!(String(myId()) < String(clientId))) return;
+	p.restartTimer = setTimeout(async () => {
+		p.restartTimer = null;
+		if (!inCall() || state.transport !== 'mesh' || p.pc !== pc) return;
+		try {
+			if (typeof pc.restartIce === 'function') pc.restartIce();
+			const offer = await pc.createOffer({ iceRestart: true });
+			await pc.setLocalDescription(offer);
+			signal('offer', { sdp: { type: offer.type, sdp: offer.sdp } }, clientId);
+			setTileState(clientId, t('call.tile_reconnecting', '重连中…'));
+		} catch (error) {
+			console.warn('[webrtc] ice restart failed', error);
+		}
+	}, 2000);
 }
 
 function closePeer(clientId) {
@@ -1152,7 +1262,12 @@ async function acquireMedia(type) {
 	const wantVideo = type === 'video';
 	const constraints = {
 		audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-		video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' } : false
+		video: wantVideo ? {
+			width: { ideal: isMobileDevice() ? 640 : 1280 },
+			height: { ideal: isMobileDevice() ? 480 : 720 },
+			frameRate: { ideal: 30, max: 30 },
+			facingMode: 'user'
+		} : false
 	};
 
 	try {
@@ -1234,6 +1349,11 @@ function cleanupAll() {
 	teardownSfu();
 	state.transport = 'mesh';
 	state.sfuFailed = false;
+	state.sfuFailedAt = 0;
+	state.sfuAttempts = 0;
+	state.sfuDecoded.clear();
+	state.meshWarned = false;
+	if (state.sfuRetryTimer) { clearTimeout(state.sfuRetryTimer); state.sfuRetryTimer = null; }
 	stopLocalStream();
 
 	state.tiles.forEach((tile) => tile.el && tile.el.remove());
@@ -1362,7 +1482,16 @@ function hideOverlay() {
 	if (heroAvatar) heroAvatar.innerHTML = '';
 }
 
+function warnMeshCrowded() {
+	if (state.transport !== 'mesh' || state.meshWarned) return;
+	if (state.status !== 'active') return;
+	if (state.participants.size <= MESH_SOFT_LIMIT) return;
+	state.meshWarned = true;
+	systemMsg(t('call.mesh_crowded', '当前是点对点直连，人数较多时上行占用大，可能卡顿'));
+}
+
 function updateHeader() {
+	warnMeshCrowded();
 	const nameEl = $id('nc-call-peer-name');
 	const titleEl = $id('nc-call-title');
 	const countEl = $id('nc-call-count');
@@ -1953,6 +2082,11 @@ export function initWebRTC() {
 		} else if (inCall()) {
 			endCall('hangup');
 		}
+	});
+
+	// 切到后台时把上行码率压到最低，回到前台恢复
+	document.addEventListener('visibilitychange', () => {
+		if (inCall()) refreshSenderLimits();
 	});
 
 	window.addEventListener('beforeunload', () => {
