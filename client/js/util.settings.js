@@ -577,7 +577,8 @@ function broadcastAvatar(dataUrl) {
 		if (!rd || !rd.chat) return;
 		if (rd.chat.credentials) rd.chat.credentials.avatar = dataUrl || '';
 		try {
-			rd.chat.sendChannelMessage('avatar', dataUrl || '');
+			// 清空头像时发一个非空标记，空字符串会被加密层丢掉
+			rd.chat.sendChannelMessage('avatar', dataUrl || 'clear');
 		} catch (error) { /* ignore */ }
 	});
 }

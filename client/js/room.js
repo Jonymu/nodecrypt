@@ -50,6 +50,9 @@ export function getNewRoomData() {
 		// Private threads kept apart from the room timeline, keyed by peer name
 		privates: {},
 		privateUnread: {},
+		// 真正进了房间的成员（发过 ready），进出提示只针对他们
+		// Peers that actually settled in the room; join/leave notices follow this set
+		announced: new Set(),
 		prevUserList: [],
 		knownUserIds: new Set(),
 		unreadCount: 0,
@@ -235,6 +238,12 @@ function finishJoin(idx, ok, errorText) {
 		document.body.classList.remove('login-page');
 		if (btn) btn.innerText = t('ui.enter', '确定');
 		addSystemMsg(t('system.secured', 'connection secured'), false, null, true);
+		// 告诉房间里的人：我真的进来了（他们据此显示“进入房间”）
+		try {
+			// 载荷不能是空字符串（加密层会当成无效消息丢掉）
+			// The payload must not be an empty string, the crypto layer drops it
+			if (rd.chat) rd.chat.sendChannelMessage('ready', '1');
+		} catch (error) { /* ignore */ }
 		if (rd.onResult) rd.onResult(true);
 		return;
 	}
@@ -481,19 +490,39 @@ export function handleClientSecured(idx, user) {
 		return
 	}
 	const isNew = !rd.knownUserIds.has(user.clientId);
-	if (isNew) {
-		rd.knownUserIds.add(user.clientId);		const name = user.userName || user.username || user.name || t('ui.anonymous', 'Anonymous');
-		const msg = `${name} ${t('system.joined', 'joined the conversation')}`;
-		rd.messages.push({
-			type: 'system',
-			text: msg,
-			timestamp: Date.now()
-		});
-		scheduleSave(rd);
-		if (activeRoomIndex === idx) addSystemMsg(msg, true);
-		if (window.notifyMessage) {
-			window.notifyMessage(rd.roomName, 'system', msg)
-		}
+	if (!isNew) return;
+	rd.knownUserIds.add(user.clientId);
+	// 先不宣布，等对方发来 ready（说明它真的通过校验进房间了）。
+	// 老版本客户端不会发 ready，4 秒后兜底宣布。
+	// Do not announce yet: wait for the peer's "ready". Older clients get a fallback.
+	setTimeout(() => {
+		const current = roomsData[idx];
+		if (!current || !current.userMap[user.clientId]) return;
+		announceJoin(idx, user.clientId);
+	}, 4000);
+}
+
+// 成员真正落座后的“进入房间”提示
+// The join notice, posted once the peer actually settled in
+function announceJoin(idx, clientId) {
+	const rd = roomsData[idx];
+	if (!rd || !clientId || rd.announced.has(clientId)) return;
+	const user = rd.userMap[clientId];
+	if (!user) return;
+	rd.announced.add(clientId);
+	const selfId = rd.myId;
+	if (selfId && clientId === selfId) return;
+	const name = user.userName || user.username || user.name || t('ui.anonymous', 'Anonymous');
+	const msg = `${name} ${t('system.joined', 'joined the conversation')}`;
+	rd.messages.push({
+		type: 'system',
+		text: msg,
+		timestamp: Date.now()
+	});
+	scheduleSave(rd);
+	if (activeRoomIndex === idx) addSystemMsg(msg, true);
+	if (window.notifyMessage) {
+		window.notifyMessage(rd.roomName, 'system', msg)
 	}
 }
 
@@ -517,14 +546,19 @@ export function handleClientLeft(idx, clientId) {
 	}));
 	const user = rd.userMap[clientId];
 	const name = user ? (user.userName || user.username || user.name || 'Anonymous') : 'Anonymous';
-	const msg = `${name} ${t('system.left', 'left the conversation')}`;
-	rd.messages.push({
-		type: 'system',
-		text: msg,
-		timestamp: Date.now()
-	});
-	scheduleSave(rd);
-	if (activeRoomIndex === idx) addSystemMsg(msg, true);
+	// 只有真正进来过的人才需要提示“离开”
+	// Only a peer that was announced can "leave"
+	if (rd.announced && rd.announced.has(clientId)) {
+		rd.announced.delete(clientId);
+		const msg = `${name} ${t('system.left', 'left the conversation')}`;
+		rd.messages.push({
+			type: 'system',
+			text: msg,
+			timestamp: Date.now()
+		});
+		scheduleSave(rd);
+		if (activeRoomIndex === idx) addSystemMsg(msg, true);
+	}
 	rd.userList = rd.userList.filter(u => u.clientId !== clientId);
 	delete rd.userMap[clientId];
 	if (activeRoomIndex === idx) {
@@ -572,6 +606,12 @@ export function handleClientMessage(idx, msg) {
 			renderUserList(false);
 			renderChatArea();
 		}
+		return;
+	}
+
+	// 对方验证通过、正式进房了
+	if (msg.type === 'ready') {
+		announceJoin(idx, msg.clientId);
 		return;
 	}
 

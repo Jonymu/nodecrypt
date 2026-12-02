@@ -484,7 +484,7 @@ export function loginFormHandler(modal) {
 		window.joinRoom(userName, roomName, password, modal, function(success) {
 			if (!success && btn) {
 				btn.disabled = false;
-				btn.innerText = 'ENTER'
+				btn.innerText = t('ui.enter', '确定')
 			}
 		})
 	}
