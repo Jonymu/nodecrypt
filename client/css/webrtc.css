@@ -754,3 +754,94 @@
 		animation: none;
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* 通话悬浮窗（收起时的小窗）                                          */
+/* ------------------------------------------------------------------ */
+
+.nc-call-float {
+	position: fixed;
+	right: 16px;
+	bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+	z-index: 10050;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	max-width: min(78vw, 320px);
+	padding: 10px 12px;
+	border-radius: 999px;
+	background: rgba(18, 18, 20, 0.92);
+	color: #fff;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	font-size: 13px;
+	touch-action: none;
+	user-select: none;
+	cursor: grab;
+}
+
+.nc-call-float.nc-call-hidden {
+	display: none;
+}
+
+.nc-call-float-dragging {
+	cursor: grabbing;
+	opacity: 0.94;
+}
+
+.nc-call-float-dot {
+	flex: 0 0 auto;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #22c55e;
+	box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+}
+
+.nc-call-float-body {
+	display: flex;
+	flex-direction: column;
+	line-height: 1.25;
+	min-width: 0;
+}
+
+.nc-call-float-text {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.nc-call-float-timer {
+	font-variant-numeric: tabular-nums;
+	opacity: 0.7;
+	font-size: 12px;
+}
+
+.nc-call-float-btn {
+	flex: 0 0 auto;
+	border: none;
+	border-radius: 999px;
+	padding: 6px 10px;
+	background: rgba(255, 255, 255, 0.14);
+	color: #fff;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.nc-call-float-btn:hover {
+	background: rgba(255, 255, 255, 0.22);
+}
+
+.nc-call-float-danger {
+	background: #e5484d;
+}
+
+.nc-call-float-danger:hover {
+	background: #f2555a;
+}
+
+/* 收起状态：整个通话界面隐藏，只留悬浮窗 */
+.nc-call-overlay.nc-call-minimized {
+	display: none !important;
+}

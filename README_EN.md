@@ -48,6 +48,9 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **Signaling**: SDP / ICE travel through NodeCrypt's existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
 - **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
+- **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
+- **Camera flip**: on phones with more than one camera, switch mid-call via `replaceTrack` — no renegotiation, no interruption.
+- **Rejoin**: after hanging up or declining, the banner keeps a "rejoin" entry for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
 
 ### 3+ participants: SFU relay

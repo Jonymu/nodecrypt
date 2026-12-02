@@ -73,6 +73,12 @@ const state = {
 	sfuRetryTimer: null,     // 冷却后重试切换
 	sfuDecoded: new Set(),   // 已经解出画面的 mid（看门狗不再重复检查）
 	meshWarned: false,       // 是否提示过点对点人数偏多
+	floating: false,         // 通话是否收进了悬浮窗
+	lastCall: null,          // 上一通通话信息（挂断/拒绝后可重新加入）
+	rejoin: false,           // 当前横幅是否是“重新加入”
+	switchCameraBusy: false, // 切换摄像头进行中
+	sfuStallRetries: new Map(), // clientId -> 已为重试重建过几次
+	sfuRestarts: 0,          // 本次通话重建 SFU 的次数
 	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[] }
 	subscribedTo: new Set(), // 已订阅的 clientId
 	subscribing: false,      // 订阅进行中（防重复订阅）
@@ -306,6 +312,8 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 			return onFull(clientId);
 		case 'end':
 			return onEndNotice(clientId, payload);
+		case 'rejoin-request':
+			return onRejoinRequest(clientId, name, data);
 		case 'sfu-start':
 			return onSfuStart(clientId, data);
 		case 'sfu-pub':
@@ -511,6 +519,13 @@ function onInvite(clientId, name, data) {
 	state.hostName = data.hostName || name;
 	state.mode = data.mode || 'direct';
 	state.incoming = { sessionId: data.sessionId, callType: state.callType, hostId: state.hostId, hostName: state.hostName, mode: state.mode };
+	rememberCall({
+		sessionId: data.sessionId,
+		mode: state.mode,
+		hostId: state.hostId,
+		hostName: state.hostName,
+		callType: state.callType
+	});
 
 	showOverlay('incoming');
 	renderIncomingHero(name);
@@ -587,6 +602,7 @@ function declineInvite(reason = 'declined') {
 	state.incoming = null;
 	cleanupAll();
 	if (reason === 'declined') systemMsg(t('call.you_declined', '已拒绝来电'));
+	showRejoinBanner();
 }
 
 // 公开通话：非参与者点“加入”
@@ -969,9 +985,17 @@ async function watchSfuTracks() {
 			if (!clientId) continue;
 			const since = state.subscribeAt.get(clientId) || 0;
 			if (now - since < SFU_STALL_MS) continue;               // 刚订上，再等等
-			// 重订这一对 track 时 Cloudflare 会回 offer:null（认为不需要再协商），
-			// 救不回来。所以判定卡死后整通退回点对点：宁可上行多一路，也不要一直黑屏。
-			console.warn('[sfu] 远端画面卡住，退回点对点', clientId);
+			// 重订同一对 track 时 Cloudflare 会回 offer:null，救不回来；
+			// 但整条 SFU 连接重建一次通常有效（重新发布 + 重新订阅），所以先重建一次。
+			const retried = state.sfuStallRetries.get(clientId) || 0;
+			if (retried < 1 && state.sfuRestarts < 2) {
+				state.sfuStallRetries.set(clientId, retried + 1);
+				state.sfuRestarts += 1;
+				console.warn('[sfu] 某路画面卡住，重建 SFU 连接重试', clientId);
+				restartSfu();
+				return;
+			}
+			console.warn('[sfu] 远端画面仍然卡住，退回点对点', clientId);
 			fallbackToMesh('remote_video_stalled');
 			return;
 		}
@@ -980,6 +1004,16 @@ async function watchSfuTracks() {
 	} finally {
 		state.sfuStalling = false;
 	}
+}
+
+// 重建整条 SFU 连接（重新发布、重新订阅），用于救单路卡死的画面
+function restartSfu() {
+	if (state.transport !== 'sfu' || !inCall()) return;
+	stopSfuWatch();
+	teardownSfu();
+	state.transport = 'mesh';
+	state.sfuSwitchAt = 0;
+	beginSfu();
 }
 
 function startSfuWatch() {
@@ -1093,12 +1127,14 @@ export function endCall(reason = 'ended') {
 			if (p.clientId !== myId()) signal('end', { reason: 'host_ended' }, p.clientId);
 		});
 		if (state.mode === 'public') broadcast('public-end', {});
+		forgetCall();
 		cleanupAll();
 		systemMsg(t('call.ended', '通话结束'));
 	} else {
 		if (state.hostId) signal('leave', {}, state.hostId);
 		cleanupAll();
 		systemMsg(t('call.you_left', '已离开通话'));
+		showRejoinBanner();
 	}
 }
 
@@ -1136,6 +1172,7 @@ function onFull(clientId) {
 }
 
 function onEndNotice(clientId, payload) {
+	forgetCall();
 	if (!inCall()) return;
 	const reason = (payload && payload.reason) || 'ended';
 	cleanupAll();
@@ -1147,7 +1184,9 @@ function onEndNotice(clientId, payload) {
 }
 
 function onPublicEnd(data) {
-	if (data.sessionId && state.publicInvite && data.sessionId !== state.publicInvite.sessionId) return;
+	const mySession = (state.publicInvite && state.publicInvite.sessionId) || (state.lastCall && state.lastCall.sessionId);
+	if (data.sessionId && mySession && data.sessionId !== mySession) return;
+	if (state.lastCall && (!data.sessionId || data.sessionId === state.lastCall.sessionId)) forgetCall();
 	clearPublicInvite();
 }
 
@@ -1330,8 +1369,11 @@ function maybeStartTimer() {
 }
 
 function updateTimer() {
+	const text = state.startedAt ? formatDuration(Date.now() - state.startedAt) : '00:00';
 	const el = $id('nc-call-timer');
-	if (el) el.textContent = state.startedAt ? formatDuration(Date.now() - state.startedAt) : '00:00';
+	if (el) el.textContent = text;
+	const floating = $id('nc-call-float-timer');
+	if (floating) floating.textContent = text;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1382,6 +1424,13 @@ function cleanupAll() {
 	state.muted = false;
 	state.camOff = false;
 	state.incoming = null;
+	state.sfuStallRetries.clear();
+	state.sfuRestarts = 0;
+	state.floating = false;
+	const floatEl = $id('nc-call-float');
+	if (floatEl) floatEl.classList.add('nc-call-hidden');
+	const overlayEl = $id('nc-call-overlay');
+	if (overlayEl) overlayEl.classList.remove('nc-call-minimized');
 
 	hideOverlay();
 	updateHeader();
@@ -1453,6 +1502,11 @@ function showOverlay(view) {
 	if (!overlay) return;
 	overlay.classList.remove('nc-call-hidden');
 	overlay.dataset.view = view;
+	if (view !== 'incoming') {
+		// 已经进入通话了，之前那条“可重新加入”的横幅要收起来
+		state.rejoin = false;
+		hideBanner();
+	}
 
 	const hero = $id('nc-call-incoming-hero');
 	const grid = $id('nc-call-grid');
@@ -1598,6 +1652,152 @@ function setTileState(clientId, text) {
 	if (tile && tile.stateEl) tile.stateEl.textContent = text || '';
 }
 
+/* ------------------------------------------------------------------ */
+/* 悬浮窗                                                              */
+/* ------------------------------------------------------------------ */
+
+function setFloating(on) {
+	state.floating = !!on;
+	const overlay = $id('nc-call-overlay');
+	const float = $id('nc-call-float');
+	if (overlay) overlay.classList.toggle('nc-call-minimized', state.floating);
+	if (float) float.classList.toggle('nc-call-hidden', !state.floating || !inCall());
+	updateFloatCard();
+}
+
+function updateFloatCard() {
+	const text = $id('nc-call-float-text');
+	if (!text) return;
+	const count = state.participants.size || 1;
+	const typeLabel = state.callType === 'video' ? t('call.video_call', '视频通话') : t('call.audio_call', '语音通话');
+	text.textContent = `${typeLabel} · ${peopleLabel(count)}`;
+	const timer = $id('nc-call-float-timer');
+	if (timer) timer.textContent = state.startedAt ? formatDuration(Date.now() - state.startedAt) : '00:00';
+}
+
+// 悬浮窗拖动：指针事件 + 边界夹取，松手后不越界
+function initFloatDrag() {
+	const card = $id('nc-call-float');
+	if (!card || card.dataset.dragBound) return;
+	card.dataset.dragBound = '1';
+	let startX = 0;
+	let startY = 0;
+	let originX = 0;
+	let originY = 0;
+	let dragging = false;
+	const clamp = () => {
+		const rect = card.getBoundingClientRect();
+		const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+		const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+		card.style.left = `${Math.min(Math.max(8, card.offsetLeft), maxLeft)}px`;
+		card.style.top = `${Math.min(Math.max(8, card.offsetTop), maxTop)}px`;
+		card.style.right = 'auto';
+		card.style.bottom = 'auto';
+	};
+	card.addEventListener('pointerdown', (event) => {
+		if (event.target.closest('button')) return;
+		dragging = true;
+		try { card.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+		card.classList.add('nc-call-float-dragging');
+		startX = event.clientX;
+		startY = event.clientY;
+		originX = card.offsetLeft;
+		originY = card.offsetTop;
+		card.style.left = `${originX}px`;
+		card.style.top = `${originY}px`;
+		card.style.right = 'auto';
+		card.style.bottom = 'auto';
+	});
+	card.addEventListener('pointermove', (event) => {
+		if (!dragging) return;
+		card.style.left = `${originX + event.clientX - startX}px`;
+		card.style.top = `${originY + event.clientY - startY}px`;
+	});
+	const stop = (event) => {
+		if (!dragging) return;
+		dragging = false;
+		card.classList.remove('nc-call-float-dragging');
+		try { card.releasePointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+		clamp();
+	};
+	card.addEventListener('pointerup', (event) => {
+		const moved = Math.abs(event.clientX - startX) + Math.abs(event.clientY - startY);
+		stop(event);
+		// 没怎么移动就当作点击：展开回通话界面
+		if (dragging === false && moved < 6 && !event.target.closest('button')) setFloating(false);
+	});
+	card.addEventListener('pointercancel', stop);
+}
+
+/* ------------------------------------------------------------------ */
+/* 摄像头切换                                                          */
+/* ------------------------------------------------------------------ */
+
+async function updateFlipButton() {
+	const btn = $id('nc-call-flip');
+	if (!btn) return;
+	let show = false;
+	if (state.callType === 'video' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+		try {
+			const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+			show = devices.length > 1;
+		} catch (error) {
+			show = false;
+		}
+	}
+	btn.classList.toggle('nc-call-hidden', !show);
+}
+
+// 切换前后摄像头：换一条采集轨，再给所有发送端 replaceTrack（不需要重新协商）
+async function switchCamera() {
+	if (state.callType !== 'video' || state.switchCameraBusy) return;
+	const stream = state.localStream;
+	if (!stream) return;
+	state.switchCameraBusy = true;
+	try {
+		const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+		if (devices.length < 2) {
+			systemMsg(t('call.no_other_camera', '没有其他摄像头可切换'));
+			return;
+		}
+		const current = stream.getVideoTracks()[0];
+		const currentId = current && current.getSettings ? (current.getSettings().deviceId || '') : '';
+		const index = Math.max(0, devices.findIndex((d) => d.deviceId === currentId));
+		const next = devices[(index + 1) % devices.length];
+		const captured = await navigator.mediaDevices.getUserMedia({
+			video: {
+				deviceId: { exact: next.deviceId },
+				width: { ideal: isMobileDevice() ? 640 : 1280 },
+				height: { ideal: isMobileDevice() ? 480 : 720 },
+				frameRate: { ideal: 30, max: 30 }
+			},
+			audio: false
+		});
+		const track = captured.getVideoTracks()[0];
+		if (!track) return;
+		track.enabled = !state.camOff;
+		if (current) stream.removeTrack(current);
+		stream.addTrack(track);
+		const swap = async (pc) => {
+			if (!pc || typeof pc.getSenders !== 'function') return;
+			for (const sender of pc.getSenders()) {
+				if (!sender || !sender.track || sender.track.kind !== 'video') continue;
+				try { await sender.replaceTrack(track); } catch (error) { console.warn('[webrtc] replaceTrack failed', error); }
+				applySenderLimits(sender, track);
+			}
+		};
+		await swap(state.sfu && state.sfu.pc);
+		for (const p of state.participants.values()) await swap(p && p.pc);
+		if (current) { try { current.stop(); } catch (error) { /* ignore */ } }
+		attachSelfStream();
+	} catch (error) {
+		console.warn('[webrtc] switchCamera failed', error);
+		systemMsg(t('call.camera_switch_failed', '切换摄像头失败'));
+	} finally {
+		state.switchCameraBusy = false;
+	}
+}
+
 function attachSelfStream() {
 	const tile = ensureTile(myId(), myName() || t('call.me', '我'), true);
 	if (!tile || !state.localStream) return;
@@ -1674,6 +1874,70 @@ function toggleCam() {
 /* 公开通话横幅 / 成员多选                                             */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* 重新加入（挂断/拒绝后，通话还在就能回去）                            */
+/* ------------------------------------------------------------------ */
+
+function rememberCall(info) {
+	if (!info || !info.sessionId) return;
+	state.lastCall = {
+		sessionId: info.sessionId,
+		mode: info.mode === 'public' ? 'public' : 'direct',
+		hostId: info.hostId || null,
+		hostName: info.hostName || '',
+		callType: info.callType === 'video' ? 'video' : 'audio'
+	};
+}
+
+function forgetCall() {
+	state.lastCall = null;
+	state.rejoin = false;
+	hideBanner();
+}
+
+function showRejoinBanner() {
+	const info = state.lastCall;
+	if (!info || inCall() || state.status === 'incoming') return;
+	state.rejoin = true;
+	state.publicInvite = {
+		sessionId: info.sessionId,
+		callType: info.callType,
+		hostId: info.hostId,
+		hostName: info.hostName,
+		count: 0
+	};
+	showBanner();
+}
+
+async function rejoinCall() {
+	const info = state.lastCall;
+	if (!info || inCall() || state.status === 'incoming') return;
+	if (info.mode === 'public') {
+		await joinPublic();
+		return;
+	}
+	// 受邀请的通话：向主持人请求重新邀请，收到 invite 后走正常接听流程
+	if (!info.hostId) return;
+	hideBanner();
+	if (!signal('rejoin-request', { callType: info.callType }, info.hostId, info.sessionId)) {
+		systemMsg(t('call.rejoin_failed', '重新加入失败，请让发起人重新邀请'));
+		return;
+	}
+	systemMsg(t('call.rejoin_waiting', '已请求重新加入，等待发起人确认…'));
+}
+
+function onRejoinRequest(clientId, name, data) {
+	if (!inCall()) {
+		signal('decline', { reason: 'ended' }, clientId, (data && data.sessionId) || undefined);
+		return;
+	}
+	if (state.participants.size >= MAX_PARTICIPANTS) {
+		signal('full', {}, clientId);
+		return;
+	}
+	signal('invite', { callType: state.callType, mode: state.mode }, clientId);
+}
+
 function onPublicInvite(clientId, name, data) {
 	if (inCall() || state.status === 'incoming') return;
 	if (!data.sessionId) return;
@@ -1685,6 +1949,13 @@ function onPublicInvite(clientId, name, data) {
 		hostName: data.hostName || name,
 		count: data.count || 0
 	};
+	rememberCall({
+		sessionId: data.sessionId,
+		mode: 'public',
+		hostId: state.publicInvite.hostId,
+		hostName: state.publicInvite.hostName,
+		callType: state.publicInvite.callType
+	});
 	if (state.dismissedSession !== data.sessionId) showBanner();
 }
 
@@ -1696,11 +1967,15 @@ function showBanner() {
 	if (!banner || !info) return;
 
 	if (text) {
-		const typeLabel = info.callType === 'video' ? t('call.video_call', '视频通话') : t('call.audio_call', '语音通话');
-		const count = info.count ? ` · ${peopleLabel(info.count)}` : '';
-		text.textContent = `${info.hostName} ${t('call.banner_suffix', '发起了')}${typeLabel}${count}`;
+		if (state.rejoin) {
+			text.textContent = `${info.hostName || t('call.someone', '有人')} ${t('call.still_active', '的通话仍在进行')}`;
+		} else {
+			const typeLabel = info.callType === 'video' ? t('call.video_call', '视频通话') : t('call.audio_call', '语音通话');
+			const count = info.count ? ` · ${peopleLabel(info.count)}` : '';
+			text.textContent = `${info.hostName} ${t('call.banner_suffix', '发起了')}${typeLabel}${count}`;
+		}
 	}
-	if (joinBtn) joinBtn.textContent = t('call.join', '加入');
+	if (joinBtn) joinBtn.textContent = state.rejoin ? t('call.rejoin', '重新加入') : t('call.join', '加入');
 	banner.classList.remove('nc-call-hidden');
 }
 
@@ -1770,6 +2045,20 @@ const OVERLAY_HTML = `
 					<line class="nc-call-slash" x1="3" y1="3" x2="21" y2="21"></line>
 				</svg>
 			</button>
+			<button type="button" class="nc-call-ctrl nc-call-hidden" id="nc-call-flip" title="">
+				<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M20 5v5h-5"></path>
+					<path d="M4 19v-5h5"></path>
+					<path d="M19.5 10A7.5 7.5 0 0 0 6 6.5L4 9"></path>
+					<path d="M4.5 14A7.5 7.5 0 0 0 18 17.5l2-2.5"></path>
+				</svg>
+			</button>
+			<button type="button" class="nc-call-ctrl" id="nc-call-min" title="">
+				<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<rect x="3" y="5" width="18" height="14" rx="2"></rect>
+					<line x1="9" y1="12" x2="15" y2="12"></line>
+				</svg>
+			</button>
 			<button type="button" class="nc-call-ctrl nc-call-ctrl-danger" id="nc-call-hangup" title="">
 				<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path>
@@ -1778,6 +2067,16 @@ const OVERLAY_HTML = `
 			</button>
 		</div>
 	</div>
+</div>
+
+<div id="nc-call-float" class="nc-call-float nc-call-hidden">
+	<span class="nc-call-float-dot"></span>
+	<div class="nc-call-float-body">
+		<span class="nc-call-float-text" id="nc-call-float-text"></span>
+		<span class="nc-call-float-timer" id="nc-call-float-timer">00:00</span>
+	</div>
+	<button type="button" class="nc-call-float-btn" id="nc-call-float-restore">展开</button>
+	<button type="button" class="nc-call-float-btn nc-call-float-danger" id="nc-call-float-hangup">挂断</button>
 </div>
 
 <div id="nc-call-banner" class="nc-call-banner nc-call-hidden">
@@ -1876,9 +2175,11 @@ function localizeStaticUI() {
 
 	updateMuteButton();
 	updateCamButton();
+	updateFlipButton();
 }
 
 function bindUIEvents() {
+	initFloatDrag();
 	const bind = (id, handler) => {
 		const el = $id(id);
 		if (el) el.addEventListener('click', handler);
@@ -1887,10 +2188,21 @@ function bindUIEvents() {
 	bind('nc-call-accept', () => acceptInvite());
 	bind('nc-call-decline', () => declineInvite('declined'));
 	bind('nc-call-hangup', () => endCall('hangup'));
+	bind('nc-call-min', () => setFloating(true));
+	bind('nc-call-float-restore', () => setFloating(false));
+	bind('nc-call-float-hangup', () => endCall('hangup'));
+	bind('nc-call-flip', () => { switchCamera().catch(() => {}); });
 	bind('nc-call-mute', () => toggleMute());
 	bind('nc-call-cam', () => toggleCam());
 
 	bind('nc-call-banner-join', () => {
+		if (state.rejoin) {
+			rejoinCall().catch((error) => {
+				console.error('[webrtc] rejoin failed', error);
+				systemMsg(t('call.rejoin_failed', '重新加入失败，请让发起人重新邀请'));
+			});
+			return;
+		}
 		joinPublic().catch((error) => {
 			console.error('[webrtc] joinPublic failed', error);
 			systemMsg(t('call.join_failed', '加入通话失败，请重试'));
@@ -1899,6 +2211,7 @@ function bindUIEvents() {
 	});
 	bind('nc-call-banner-dismiss', () => {
 		if (state.publicInvite) state.dismissedSession = state.publicInvite.sessionId;
+		state.rejoin = false;
 		hideBanner();
 	});
 
