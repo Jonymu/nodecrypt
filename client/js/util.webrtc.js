@@ -76,6 +76,7 @@ const state = {
 	floating: false,         // 通话是否收进了悬浮窗
 	lastCall: null,          // 上一通通话信息（挂断/拒绝后可重新加入）
 	rejoin: false,           // 当前横幅是否是“重新加入”
+	sessionPeers: new Set(), // 本次通话邀请过/参与过的 clientId（结束时逐个通知，含未接与已离开的）
 	switchCameraBusy: false, // 切换摄像头进行中
 	sfuStallRetries: new Map(), // clientId -> 已为重试重建过几次
 	sfuRestarts: 0,          // 本次通话重建 SFU 的次数
@@ -496,6 +497,7 @@ export async function startCall(type, planArg) {
 	} else {
 		let invited = 0;
 		targets.forEach((user) => {
+			state.sessionPeers.add(user.clientId);
 			if (signal('invite', { callType: state.callType, mode }, user.clientId)) invited++;
 		});
 		setStatusText(invited > 0
@@ -659,8 +661,17 @@ async function joinPublic() {
 /* ------------------------------------------------------------------ */
 
 function onJoinRequest(clientId, name, data) {
-	if (!state.isHost || !inCall()) return;
-	if (!data.sessionId || data.sessionId !== state.sessionId) return;
+	if (!data || !data.sessionId) return;
+	if (!inCall()) {
+		// 通话早就结束了（横幅或邀请迟到），直接回复结束，别让对方干等 15 秒
+		signal('end', { reason: 'ended' }, clientId, data.sessionId);
+		return;
+	}
+	if (!state.isHost) return;
+	if (data.sessionId !== state.sessionId) {
+		signal('end', { reason: 'ended' }, clientId, data.sessionId);
+		return;
+	}
 	if (state.participants.has(clientId)) return;
 
 	if (state.participants.size >= MAX_PARTICIPANTS) {
@@ -669,6 +680,7 @@ function onJoinRequest(clientId, name, data) {
 	}
 
 	addParticipant(clientId, name);
+	state.sessionPeers.add(clientId);
 
 	// 老版本服务器上我们不知道自己的 clientId，加入者会把真实的 id 传过来
 	// On older servers we do not know our own clientId; the joiner reports the real one
@@ -1123,9 +1135,12 @@ export function endCall(reason = 'ended') {
 	if (!inCall()) return;
 
 	if (state.isHost) {
-		state.participants.forEach((p) => {
-			if (p.clientId !== myId()) signal('end', { reason: 'host_ended' }, p.clientId);
-		});
+		// 通知所有“摸过这通电话”的人：在线的、还在响铃没接的、已经挂断/拒绝但横幅还挂着的
+		// Notify everyone who touched this call: joined, still ringing, or already left.
+		const notify = new Set(state.sessionPeers);
+		state.participants.forEach((p) => notify.add(p.clientId));
+		notify.delete(myId());
+		notify.forEach((cid) => signal('end', { reason: 'host_ended' }, cid));
 		if (state.mode === 'public') broadcast('public-end', {});
 		forgetCall();
 		cleanupAll();
@@ -1162,6 +1177,12 @@ function onPeerLeftNotice(payload) {
 
 function onDecline(clientId, payload) {
 	const reason = (payload && payload.reason) || 'declined';
+	if (reason === 'ended') {
+		// 想重新加入时被主持人告知“这个通话已经结束了”
+		forgetCall();
+		systemMsg(t('call.ended', '通话结束'));
+		return;
+	}
 	if (reason === 'busy') systemMsg(t('call.peer_busy', '对方正在通话中'));
 	else if (reason === 'full') systemMsg(t('call.room_full', '通话人数已满'));
 	else if (reason !== 'media_error') systemMsg(t('call.declined_by_peer', '对方拒绝了通话'));
@@ -1172,15 +1193,23 @@ function onFull(clientId) {
 }
 
 function onEndNotice(clientId, payload) {
-	forgetCall();
-	if (!inCall()) return;
 	const reason = (payload && payload.reason) || 'ended';
-	cleanupAll();
-	if (reason === 'host_ended') {
-		systemMsg(t('call.host_left', '主持人已结束通话'));
-	} else {
-		systemMsg(t('call.ended', '通话结束'));
+	forgetCall();
+	if (state.status === 'incoming') {
+		// 还在响铃时对方就结束了：直接收起来电卡片，不能留着“待接听”
+		cleanupAll();
+		systemMsg(t('call.host_cancelled', '对方已取消通话'));
+		return;
 	}
+	if (inCall()) {
+		cleanupAll();
+		systemMsg(reason === 'host_ended'
+			? t('call.host_left', '主持人已结束通话')
+			: t('call.ended', '通话结束'));
+		return;
+	}
+	// 不在通话里（比如刚点了“重新加入”）：提示一下，横幅已经由 forgetCall 收掉
+	systemMsg(t('call.ended', '通话结束'));
 }
 
 function onPublicEnd(data) {
@@ -1426,6 +1455,7 @@ function cleanupAll() {
 	state.incoming = null;
 	state.sfuStallRetries.clear();
 	state.sfuRestarts = 0;
+	state.sessionPeers.clear();
 	state.floating = false;
 	const floatEl = $id('nc-call-float');
 	if (floatEl) floatEl.classList.add('nc-call-hidden');
@@ -1927,14 +1957,17 @@ async function rejoinCall() {
 }
 
 function onRejoinRequest(clientId, name, data) {
-	if (!inCall()) {
-		signal('decline', { reason: 'ended' }, clientId, (data && data.sessionId) || undefined);
+	const sid = (data && data.sessionId) || state.sessionId;
+	if (!inCall() || (data && data.sessionId && data.sessionId !== state.sessionId)) {
+		// 这通通话已经不在了，告诉对方别再挂着“重新加入”的横幅
+		signal('end', { reason: 'ended' }, clientId, sid);
 		return;
 	}
 	if (state.participants.size >= MAX_PARTICIPANTS) {
 		signal('full', {}, clientId);
 		return;
 	}
+	state.sessionPeers.add(clientId);
 	signal('invite', { callType: state.callType, mode: state.mode }, clientId);
 }
 
@@ -2416,9 +2449,10 @@ export function initWebRTC() {
 	window.addEventListener('beforeunload', () => {
 		if (inCall()) {
 			if (state.isHost) {
-				state.participants.forEach((p) => {
-					if (p.clientId !== myId()) signal('end', { reason: 'unload' }, p.clientId);
-				});
+				const notify = new Set(state.sessionPeers);
+				state.participants.forEach((p) => notify.add(p.clientId));
+				notify.delete(myId());
+				notify.forEach((cid) => signal('end', { reason: 'unload' }, cid));
 				if (state.mode === 'public') broadcast('public-end', {});
 			} else if (state.hostId) {
 				signal('leave', {}, state.hostId);
