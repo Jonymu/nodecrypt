@@ -442,53 +442,35 @@ export function loginFormHandler(modal) {
 			btn = document.querySelector('#login-form .login-btn');
 			roomInput = document.getElementById('roomName')
 		}
-		// 一个房间名只能存在一个：已经开着就提示，密码对不上就提示密码错误
-		// One room per name: either it is already open, or the password is wrong
+		// 本地按「房间名 + 密码」区分：
+		// 同名同密码 = 同一个房间，恢复本地记录；同名不同密码 = 另一个房间，空白开始。
+		// 但同一个名字同时只允许开着一个。
+		// Rooms are keyed by name + password locally. One instance per name at a time.
 		const wanted = String(roomName || '').trim().toLowerCase();
-		const openRoom = wanted ? roomsData.find(rd => String(rd.roomName || '').trim().toLowerCase() === wanted) : null;
-		const savedRoom = wanted && !openRoom ? findRecordByName(roomName) : null;
-		const remember = openRoom || savedRoom;
-		if (remember && String(remember.password || '') !== String(password || '')) {
-			if (roomInput) {
-				roomInput.style.border = '1.5px solid #e74c3c';
-				roomInput.style.background = '#fff6f6';
+		const openIndex = wanted
+			? roomsData.findIndex(rd => String(rd.roomName || '').trim().toLowerCase() === wanted)
+			: -1;
+		if (openIndex >= 0) {
+			const opened = roomsData[openIndex];
+			if (String(opened.password || '') === String(password || '')) {
+				// 就是这个房间：直接切过去
+				if (modal) modal.remove();
+				switchRoom(openIndex);
+				showToast(t('ui.room_already_open', '这个房间已经开着了，已切换过去'), 'info');
+			} else {
+				if (roomInput) {
+					roomInput.style.border = '1.5px solid #e74c3c';
+					roomInput.style.background = '#fff6f6';
+				}
+				showToast(t('ui.room_name_open', '这个房间名已经开着了，换个名字或先退出'));
 			}
-			showToast(t('ui.wrong_password', '密码错误'));
 			if (btn) {
 				btn.disabled = false;
 				btn.innerText = t('ui.enter', '确定');
 			}
 			return
 		}
-		const exists = !!openRoom;
-		if (roomInput) {
-			roomInput.style.border = '';
-			roomInput.style.background = '';
-			if (roomInput._warnTip) {
-				roomInput.parentNode.removeChild(roomInput._warnTip);
-				roomInput._warnTip = null
-			}
-		}
-		if (exists) {
-			if (roomInput) {
-				roomInput.style.border = '1.5px solid #e74c3c';
-				roomInput.style.background = '#fff6f6';
-				warnTip = document.createElement('div');
-				warnTip.style.color = '#e74c3c';
-				warnTip.style.fontSize = '13px';
-				warnTip.style.marginTop = '4px';
-				warnTip.textContent = t('ui.node_exists', 'Room already exists');
-				roomInput.parentNode.appendChild(warnTip);
-				roomInput._warnTip = warnTip;
-				roomInput.focus()
-			}
-			showToast(t('ui.node_exists', '这个房间已经开着了'));
-			if (btn) {
-				btn.disabled = false;
-				btn.innerText = t('ui.enter', 'ENTER')
-			}
-			return
-		}		if (btn) {
+		if (btn) {
 			btn.disabled = true;
 			btn.innerText = t('ui.connecting', 'Connecting...')
 		}
