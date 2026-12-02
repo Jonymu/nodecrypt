@@ -1506,9 +1506,10 @@ export function handlePeerLeft(idx, clientId) {
 export function resetWebRTC() {
 	if (inCall()) {
 		if (state.isHost) {
-			state.participants.forEach((p) => {
-				if (p.clientId !== myId()) signal('end', { reason: 'room_switch' }, p.clientId);
-			});
+			const notify = new Set(state.sessionPeers);
+			state.participants.forEach((p) => notify.add(p.clientId));
+			notify.delete(myId());
+			notify.forEach((cid) => signal('end', { reason: 'room_switch' }, cid));
 			if (state.mode === 'public') broadcast('public-end', {});
 		} else if (state.hostId) {
 			signal('leave', {}, state.hostId);
