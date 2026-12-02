@@ -3,11 +3,15 @@ name: Docker Build and Push
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    if: github.repository == 'shuaiplus/nodecrypt'
     steps:
       - uses: actions/checkout@v4
       - name: Log in to GitHub Container Registry
@@ -22,5 +26,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/shuaiplus/nodecrypt:latest
-            ghcr.io/shuaiplus/nodecrypt:${{ github.sha }}
+            ghcr.io/jonymu/nodecrypt:latest
+            ghcr.io/jonymu/nodecrypt:${{ github.sha }}

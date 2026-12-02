@@ -56,13 +56,15 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh）。
+镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh）。推送到 `main` 时 CI 也会构建并推送镜像，可以直接用预构建版本：
+
+```bash
+docker run -d --name nodecrypt -p 80:80 ghcr.io/jonymu/nodecrypt
+```
 
 ## 📝 项目简介
 
 NodeCrypt 是一个真正的端到端加密聊天系统，实现完全的零知识架构。整个系统设计确保服务器、网络中间人、甚至系统管理员都无法获取任何明文消息内容。所有加密和解密都在客户端本地完成，服务器仅作为加密数据的盲中继。
-
-项目基于 [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt) 二次开发。
 
 ### 系统架构
 
@@ -70,6 +72,16 @@ NodeCrypt 是一个真正的端到端加密聊天系统，实现完全的零知�
 - **后端**：Cloudflare Workers + Durable Objects
 - **通信**：WebSocket 实时双向通信
 - **构建**：Vite
+
+## 🔗 项目来源
+
+本项目源自 [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt)（作者 [@shuaiplus](https://github.com/shuaiplus)），在此基础上做了较多改动（SFU 多人通话、本地聊天记录、通话悬浮窗与重新加入、前后摄像头切换、界面与交互调整等），并作为**独立项目**维护：
+
+- **不跟随上游**：本仓库没有上游同步流程，也不会自动合并上游提交；上游的新改动需要手动挑选合入。
+- **独立发布**：部署配置、CI、Docker 镜像（`ghcr.io/jonymu/nodecrypt`）都只针对本仓库，与上游无关。
+- **想用更接近原始设计的版本**，请直接访问[上游仓库](https://github.com/shuaiplus/nodecrypt)。
+
+加密协议、三层密钥体系等底层设计沿用上游方案，向原作者致谢。
 
 ## 🔐 零知识架构设计
 

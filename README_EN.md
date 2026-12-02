@@ -56,13 +56,15 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh.
+The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh. CI also builds and pushes an image on every push to `main`, so you can use the prebuilt one:
+
+```bash
+docker run -d --name nodecrypt -p 80:80 ghcr.io/jonymu/nodecrypt
+```
 
 ## 📝 Project Introduction
 
 NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowledge architecture: servers, network intermediaries and even administrators cannot obtain any plaintext message content. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
-
-This project is a derivative of [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt).
 
 ### System Architecture
 
@@ -70,6 +72,16 @@ This project is a derivative of [shuaiplus/NodeCrypt](https://github.com/shuaipl
 - **Backend**: Cloudflare Workers + Durable Objects
 - **Transport**: WebSocket, bidirectional in real time
 - **Build**: Vite
+
+## 🔗 Project Origin
+
+This project started from [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt) by [@shuaiplus](https://github.com/shuaiplus). It has since diverged considerably (SFU group calls, local chat history, floating call window and rejoin, front/rear camera switching, UI and interaction changes) and is maintained as an **independent project**:
+
+- **No upstream tracking**: there is no upstream sync workflow and no automatic merge; upstream changes have to be picked by hand.
+- **Independent releases**: deployment config, CI and the Docker image (`ghcr.io/jonymu/nodecrypt`) all target this repository only.
+- **Want a version closer to the original design?** Use the [upstream repository](https://github.com/shuaiplus/nodecrypt).
+
+The cryptographic protocol and the three-layer key design come from upstream — credits to the original author.
 
 ## 🔐 Zero-Knowledge Architecture
 
