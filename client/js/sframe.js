@@ -243,16 +243,32 @@ export function encryptSender(sender, ctx, hooks = {}) {
  * 2. 解码器拿不到关键帧时会自行发 PLI 向发送方要关键帧，这是浏览器内建的恢复路径；
  *    如果我们在 transform 里丢掉 delta 帧，解码器没有输入就永远不发 PLI，画面会一直黑。
  */
-export function decryptReceiver(receiver, ctx, hooks = {}) {
+export function decryptReceiver(receiver, ctxOrResolver, hooks = {}) {
 	if (!receiver || typeof receiver.createEncodedStreams !== 'function') {
 		throw new SFrameError('NO_ENCODED_STREAMS', '当前浏览器不支持编码帧访问');
 	}
 	const { readable, writable } = receiver.createEncodedStreams();
+	// ctxOrResolver 可以是 ctx，也可以是返回 ctx 的函数：
+	// ontrack 触发时“这一路是谁的”往往还没确定（订阅返回的 mid 要等 SDP 应用后才知道），
+	// 那时挂不了正确的密钥，但挂流又必须趁早。用函数每帧现查，就能既趁早挂上、
+	// 又不用等归属确定，避免“挂晚了整条流解不出来”。
+	const resolve = typeof ctxOrResolver === 'function' ? ctxOrResolver : () => ctxOrResolver;
 	pipeTransform(readable, writable, {
 		async transform(frame, controller) {
+			let ctx = null;
+			try {
+				ctx = resolve(new Uint8Array(frame.data));
+			} catch (error) {
+				ctx = null;
+			}
+			if (!ctx || !ctx.key) {
+				// 归属/密钥还没确定：丢这一帧，等后面几帧再说
+				if (hooks.onKeyMissing) hooks.onKeyMissing();
+				return;
+			}
 			const plain = await openFrame(ctx, new Uint8Array(frame.data));
 			if (!plain) {
-				// 密钥还没到 / 认证失败：这一帧没有可以交给解码器的内容
+				// 密钥不对 / 认证失败：这一帧没有可以交给解码器的内容
 				if (hooks.onKeyMissing) hooks.onKeyMissing();
 				return;
 			}
