@@ -25,15 +25,66 @@
 }
 
 .nc-call-buttons {
+	/* 收进输入框左侧的「+」里：点开才出现的浮层菜单 */
+	/* Lives inside the "+" menu next to the composer; a popup when opened */
+	position: absolute;
+	right: 8px;
+	bottom: calc(100% + 10px);
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 172px;
+	padding: 6px;
+	border-radius: 14px;
+	background: #fff;
+	box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+	z-index: 30;
+}
+
+.nc-call-buttons[hidden] {
+	display: none;
+}
+
+.nc-call-menu-item {
 	display: flex;
 	align-items: center;
-	gap: 4px;
+	gap: 10px;
+	width: 100%;
+	height: 38px;
+	padding: 0 10px;
+	border: none;
+	border-radius: 9px;
+	background: transparent;
+	color: #1f2937;
+	font: inherit;
+	font-size: 14px;
+	cursor: pointer;
+	text-align: left;
+}
+
+.nc-call-menu-item:hover {
+	background: #f1f5fb;
+	color: #30a8f7;
+}
+
+.nc-call-menu-item svg {
 	flex: 0 0 auto;
-	margin: 0 2px 0 0;
-	/* 输入行的内边距会溢出到按钮上方，抬高层级保证可点击 */
-	/* The input row overflows its wrapper by its inner padding; keep the buttons on top */
-	position: relative;
-	z-index: 4;
+}
+
+.nc-call-buttons .nc-call-start-btn {
+	width: 100%;
+	height: 38px;
+	justify-content: flex-start;
+	padding: 0 10px;
+	border-radius: 9px;
+	background: transparent;
+	color: #1f2937;
+	gap: 10px;
+}
+
+.nc-call-buttons .nc-call-start-btn:hover {
+	background: #f1f5fb;
+	color: #30a8f7;
 }
 
 .nc-call-start-btn {
@@ -732,7 +783,23 @@
 		margin-right: 0;
 	}
 
-	.nc-call-start-btn {
+	.nc-call-buttons .nc-call-start-btn {
+	width: 100%;
+	height: 38px;
+	justify-content: flex-start;
+	padding: 0 10px;
+	border-radius: 9px;
+	background: transparent;
+	color: #1f2937;
+	gap: 10px;
+}
+
+.nc-call-buttons .nc-call-start-btn:hover {
+	background: #f1f5fb;
+	color: #30a8f7;
+}
+
+.nc-call-start-btn {
 		width: 32px;
 		height: 32px;
 	}

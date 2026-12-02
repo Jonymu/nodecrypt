@@ -19,11 +19,11 @@ The cryptographic protocol and the three-layer key design come from upstream —
 - **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
-- **Rich messages**: images and files (batch upload), emoji, custom avatars, link preview cards, multiple themes, English and Chinese UI.
-- **Message actions**: recall, quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
+- **Rich messages**: images and files (batch upload), emoji, custom avatars, clickable links with preview cards, multiple themes, English and Chinese UI.
+- **Message actions**: recall (quotes of it turn into "message recalled"), quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
 - **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
 - **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded; opening a room from history shows the local copy without connecting.
-- **Room directory**: publish a room on the home page (with or without a password) or keep it private.
+- **Room directory**: publish a room on the home page (with or without a password) or keep it private; only rooms with people online are listed.
 - **No account**: join with an anonymous nickname, nothing is registered or persisted.
 
 ## 🚀 Quick Start
@@ -161,7 +161,7 @@ sequenceDiagram
 
 ## 📞 Voice / Video Calls
 
-Two buttons next to the message input: **Voice call** and **Video call** (WebRTC).
+Call entry points live behind the **"+"** next to the message input: send file, voice call, video call (WebRTC).
 
 - **1:1 and group calls**: in a two-member room the other member is called directly; with 3+ members a multi-select picker appears, or mark the call as **Open** and everyone in the room sees a "Join call" banner (mesh limit: 6 participants).
 - **Explicit consent**: the callee sees an incoming-call card, and media permissions are requested only after pressing Accept.

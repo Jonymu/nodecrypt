@@ -128,7 +128,7 @@ async function renderPanel(spin) {
 	}
 	let rooms = [];
 	try {
-		rooms = await listPublicRooms();
+		rooms = (await listPublicRooms()).filter((room) => (room.members || 0) > 0);
 	} catch (error) {
 		body.innerHTML = '';
 		const empty = document.createElement('div');
@@ -155,6 +155,10 @@ async function renderPanel(spin) {
 		body.appendChild(empty);
 		return;
 	}
+	const hint = document.createElement('p');
+	hint.className = 'dir-hint';
+	hint.textContent = t('dir.only_active', '只显示当前有人在的房间');
+	body.appendChild(hint);
 	rooms.forEach((room) => body.appendChild(itemEl(room)));
 }
 

@@ -2262,17 +2262,25 @@ const OVERLAY_HTML = `
 `;
 
 const BUTTONS_HTML = `
-<div class="nc-call-buttons" id="nc-call-buttons">
-	<button type="button" class="nc-call-start-btn" data-call-type="audio" title="">
+<div class="nc-call-buttons" id="nc-call-buttons" hidden>
+	<button type="button" class="nc-call-menu-item" data-plus-action="file">
+		<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+			<path d="M10.6875 3.75C8.96439 3.75 7.5 5.23565 7.5 7.15385L7.5 15.4615C7.5 18.1444 9.55201 20.25 12 20.25C14.448 20.25 16.5 18.1444 16.5 15.4615V7.15385H18V15.4615C18 18.8963 15.351 21.75 12 21.75C8.649 21.75 6 18.8963 6 15.4615L6 7.15385C6 4.48383 8.06137 2.25 10.6875 2.25C13.3136 2.25 15.375 4.48383 15.375 7.15385V15.4615C15.375 17.3669 13.9013 18.9808 12 18.9808C10.0987 18.9808 8.625 17.3669 8.625 15.4615V7.15385H10.125V15.4615C10.125 16.615 11.0018 17.4808 12 17.4808C12.9982 17.4808 13.875 16.615 13.875 15.4615V7.15385C13.875 5.23565 12.4106 3.75 10.6875 3.75Z"></path>
+		</svg>
+		<span class="nc-call-menu-label" data-label="file"></span>
+	</button>
+	<button type="button" class="nc-call-start-btn nc-call-menu-item" data-call-type="audio" title="">
 		<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 			<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
 		</svg>
+		<span class="nc-call-menu-label" data-label="audio"></span>
 	</button>
-	<button type="button" class="nc-call-start-btn" data-call-type="video" title="">
+	<button type="button" class="nc-call-start-btn nc-call-menu-item" data-call-type="video" title="">
 		<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 			<polygon points="23 7 16 12 23 17 23 7"></polygon>
 			<rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
 		</svg>
+		<span class="nc-call-menu-label" data-label="video"></span>
 	</button>
 </div>
 `;
@@ -2281,13 +2289,11 @@ function mountUI() {
 	if ($id('nc-call-overlay')) return;
 	document.body.insertAdjacentHTML('beforeend', OVERLAY_HTML);
 
-	const sendBtn = $('.chat-input-area .send-message-btn') || $('.send-message-btn');
-	if (sendBtn && sendBtn.parentNode) {
-		sendBtn.insertAdjacentHTML('beforebegin', BUTTONS_HTML);
-	} else {
-		const inputArea = $('.chat-input-area');
-		if (inputArea) inputArea.insertAdjacentHTML('beforeend', BUTTONS_HTML);
-	}
+	// 「+」菜单浮在输入区上方，默认收起
+	// The "+" menu floats above the composer and starts collapsed
+	const inputArea = $('.chat-input-area');
+	if (inputArea) inputArea.insertAdjacentHTML('beforeend', BUTTONS_HTML);
+	else document.body.insertAdjacentHTML('beforeend', BUTTONS_HTML);
 
 	bindUIEvents();
 	localizeStaticUI();
@@ -2303,6 +2309,20 @@ function localizeStaticUI() {
 	if (videoBtn) {
 		videoBtn.title = t('call.start_video_call', '发起视频通话');
 		videoBtn.setAttribute('aria-label', videoBtn.title);
+	}
+	// 菜单里的文字标签
+	const labels = {
+		file: t('ui.send_file', '发送文件'),
+		audio: t('call.audio_call', '语音通话'),
+		video: t('call.video_call', '视频通话')
+	};
+	document.querySelectorAll('#nc-call-buttons .nc-call-menu-label').forEach((el) => {
+		el.textContent = labels[el.dataset.label] || '';
+	});
+	const plus = $id('chat-plus-btn');
+	if (plus) {
+		plus.title = t('ui.more_actions', '更多');
+		plus.setAttribute('aria-label', plus.title);
 	}
 
 	const acceptBtn = $id('nc-call-accept');
@@ -2374,6 +2394,9 @@ function bindUIEvents() {
 	if (buttons) {
 		buttons.querySelectorAll('.nc-call-start-btn').forEach((btn) => {
 			btn.addEventListener('click', () => {
+				buttons.hidden = true;
+				const plus = $id('chat-plus-btn');
+				if (plus) plus.classList.remove('is-open');
 				startCall(btn.getAttribute('data-call-type') === 'video' ? 'video' : 'audio')
 					.catch((error) => {
 						console.error('[webrtc] startCall failed', error);
@@ -2381,6 +2404,34 @@ function bindUIEvents() {
 					});
 			});
 		});
+
+		// 「+」：点开菜单；点空白处收起
+		const plusBtn = $id('chat-plus-btn');
+		if (plusBtn) {
+			plusBtn.addEventListener('click', (event) => {
+				event.stopPropagation();
+				buttons.hidden = !buttons.hidden;
+				plusBtn.classList.toggle('is-open', !buttons.hidden);
+			});
+			document.addEventListener('click', (event) => {
+				if (buttons.hidden) return;
+				if (buttons.contains(event.target) || plusBtn.contains(event.target)) return;
+				buttons.hidden = true;
+				plusBtn.classList.remove('is-open');
+			});
+		}
+
+		// 文件走原来的附件按钮（隐藏的那个），复用文件上传模态框
+		const fileItem = buttons.querySelector('[data-plus-action="file"]');
+		if (fileItem) {
+			fileItem.addEventListener('click', () => {
+				buttons.hidden = true;
+				const plus = $id('chat-plus-btn');
+				if (plus) plus.classList.remove('is-open');
+				const attach = document.querySelector('.chat-attach-btn');
+				if (attach) attach.click();
+			});
+		}
 	}
 }
 

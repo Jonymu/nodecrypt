@@ -71,7 +71,9 @@ function messageNode(msg) {
 		const text = typeof msg.text === 'string' ? msg.text : '';
 		body = `<span class="bubble-content">${textToHTML(text)}</span>`;
 	}
-	bubble.innerHTML = head + quoteHtml(msg.quote) + body + `<span class="bubble-meta">${timeLabel(ts)}</span>`;
+	// 撤回的消息不再显示引用内容
+	const quotePart = msg.recalled ? '' : quoteHtml(msg.quote);
+	bubble.innerHTML = head + quotePart + body + `<span class="bubble-meta">${timeLabel(ts)}</span>`;
 
 	if (!isMe) wrap.appendChild(avatar);
 	wrap.appendChild(bubble);

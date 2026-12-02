@@ -193,11 +193,15 @@ export class ChatRoom {  constructor(state, env) {
       for (const key of Object.keys(rooms)) {
         const room = rooms[key];
         if (!room || !room.name) continue;
+        const members = await this.channelMemberCount(room.name);
+        // 房间里没人就不列出来：目录不是「房间注册表」
+        // Only list rooms that currently have people in them
+        if (members <= 0) continue;
         list.push({
           name: room.name,
           description: room.description || '',
           hasPassword: !!room.hasPassword,
-          members: await this.channelMemberCount(room.name),
+          members,
           updatedAt: room.updatedAt || 0
         });
       }

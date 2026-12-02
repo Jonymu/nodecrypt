@@ -297,6 +297,12 @@ function findMessage(rd, mid) {
 
 function markRecalledInDom(mid) {
 	if (!isSafeMid(mid)) return;
+	// 引用了这条消息的地方也标成「已撤回」，不留原文
+	document.querySelectorAll('#chat-area .bubble-quote').forEach((quote) => {
+		if (quote.dataset.qmid !== mid) return;
+		const textEl = quote.querySelector('.bubble-quote-text');
+		if (textEl) textEl.textContent = t('msg.quoted_recalled', '消息已撤回');
+	});
 	const bubbles = document.querySelectorAll('#chat-area [data-mid]');
 	bubbles.forEach((el) => {
 		if (el.dataset.mid !== mid) return;
@@ -370,12 +376,18 @@ function hideMenu() {
 	if (menuEl) menuEl.hidden = true;
 }
 
+// 复制只用消息本身的文字：不要把预览卡片/引用块一起带进去
+// Copy the message text only, never the preview card or the quote block
 function bubbleTextOf(el) {
+	const rd = roomsData[activeRoomIndex];
+	const msg = findMessage(rd, el.dataset.mid || '');
+	if (msg && typeof msg.text === 'string' && msg.text) return msg.text;
 	const content = el.querySelector('.bubble-content');
 	if (!content) return '';
-	const img = content.querySelector('.bubble-img');
-	if (img) return '';
-	return (content.innerText || '').trim();
+	if (content.querySelector('.bubble-img')) return '';
+	const clone = content.cloneNode(true);
+	clone.querySelectorAll('.link-preview').forEach((node) => node.remove());
+	return (clone.innerText || '').trim();
 }
 
 function openMenu(x, y, bubbleEl) {
