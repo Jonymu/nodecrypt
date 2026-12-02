@@ -38,9 +38,11 @@ function safeHttpUrl(value) {
 	return value;
 }
 
-function renderCard(container, data) {
-	const url = safeHttpUrl(data.url);
-	if (!url) return;
+// 把卡片做成一个元素：历史记录里直接复用，不再重新抓取
+// Build the card element so stored history can reuse it without refetching
+export function previewCardElement(data) {
+	const url = safeHttpUrl(data && data.url);
+	if (!url) return null;
 	const title = String(data.title || '').slice(0, 140);
 	const desc = String(data.description || '').slice(0, 220);
 	const site = String(data.site || '').slice(0, 60);
@@ -57,7 +59,27 @@ function renderCard(container, data) {
 			${desc ? `<span class="link-preview-desc">${escapeHTML(desc)}</span>` : ''}
 		</span>
 		${image ? `<img class="link-preview-img" src="${escapeHTML(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}`;
-	container.appendChild(card);
+	return card;
+}
+
+function renderCard(container, data) {
+	const card = previewCardElement(data);
+	if (card) container.appendChild(card);
+}
+
+// 存档用：只留能安全渲染的字段
+// What gets saved with the message: only the fields we can render safely
+export function compactPreview(data) {
+	if (!data || typeof data !== 'object') return null;
+	const out = {
+		url: safeHttpUrl(data.url).slice(0, 500),
+		site: String(data.site || '').slice(0, 60),
+		title: String(data.title || '').slice(0, 140),
+		description: String(data.description || '').slice(0, 220),
+		image: safeHttpUrl(data.image).slice(0, 500)
+	};
+	if (!out.url || (!out.title && !out.description && !out.image)) return null;
+	return out;
 }
 
 async function requestPreview(url) {
@@ -92,7 +114,7 @@ async function requestPreview(url) {
 
 // 在气泡内容后面补预览；失败/关闭时什么都不做
 // Append the card after the bubble content; silently do nothing otherwise
-export async function maybeRenderPreview(container, text, msgType) {
+export async function maybeRenderPreview(container, text, msgType, onData) {
 	if (!container) return;
 	if (msgType !== 'text' && msgType !== 'text_private') return;
 	if (!enabled()) return;
@@ -103,6 +125,19 @@ export async function maybeRenderPreview(container, text, msgType) {
 	if (!data || !container.isConnected) return;
 	if (container.querySelector('.link-preview')) return;
 	renderCard(container, data);
+	if (typeof onData === 'function') {
+		// 存进本地记录，下次打开历史仍有卡片
+		const compact = compactPreview(data);
+		if (compact) onData(compact);
+	}
+}
+
+// 历史消息：直接画存下来的卡片，不发请求
+// History: draw the saved card, no network request
+export function renderSavedPreview(container, data) {
+	if (!container || container.querySelector('.link-preview')) return;
+	const card = previewCardElement(data);
+	if (card) container.appendChild(card);
 }
 
 // 撤回后把卡片一起清掉

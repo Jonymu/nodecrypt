@@ -19,7 +19,7 @@ The cryptographic protocol and the three-layer key design come from upstream —
 - **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
-- **Rich messages**: images and files (batch upload), emoji, custom avatars, clickable links with preview cards, multiple themes, English and Chinese UI.
+- **Rich messages**: images, GIFs (kept animated) and short videos play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
 - **Message actions**: recall (quotes of it turn into "message recalled"), quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
 - **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
 - **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded; opening a room from history shows the local copy without connecting.
@@ -238,6 +238,7 @@ Chat messages live in memory by default; browser-local saving can be enabled:
 - Clicking an entry opens a **read-only local copy** first: quotes, recall state and timestamps are there, but nothing connects and nobody in the room is disturbed. Press "Enter room" to actually join.
 - Stored in `localStorage` (`nodecrypt_history_v1`), keyed by room + nickname; at most 120 messages / ~120 KB per room, with images and files reduced to a placeholder.
 - Everything stays **on this device** and is never uploaded. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
+- Image messages also keep a 64px thumbnail and links keep their preview card, so the history still shows something; originals and videos are not stored (the ~120 KB per-room budget is unchanged).
 - Custom avatars also stay local (`nodecrypt_avatars_v1`) and are only sent to people in the same room, inside the encrypted channel.
 
 ## 🛠️ Technical Implementation

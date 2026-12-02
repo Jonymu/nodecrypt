@@ -10,6 +10,7 @@ import { t } from './util.i18n.js';
 import { avatarHTML } from './util.avatar.js';
 import { escapeHTML, textToHTML } from './util.string.js';
 import { loadRecord } from './util.history.js';
+import { previewCardElement } from './util.linkPreview.js';
 
 let viewerEl = null;
 let currentKey = '';
@@ -67,6 +68,13 @@ function messageNode(msg) {
 	let body;
 	if (msg.recalled) {
 		body = `<span class="bubble-content hv-recalled">${t('msg.recalled', '消息已撤回')}</span>`;
+	} else if (msg.msgType === 'image_thumb' && msg.text && Array.isArray(msg.text.images)) {
+		const caption = typeof msg.text.text === 'string' && msg.text.text ? textToHTML(msg.text.text) : '';
+		const imgs = msg.text.images.map((src) => {
+			const safe = escapeHTML(String(src)).replace(/javascript:/gi, '');
+			return `<img src="${safe}" class="hv-thumb" alt="">`;
+		}).join('');
+		body = `<span class="bubble-content">${caption}${imgs}</span>`;
 	} else {
 		const text = typeof msg.text === 'string' ? msg.text : '';
 		body = `<span class="bubble-content">${textToHTML(text)}</span>`;
@@ -74,6 +82,11 @@ function messageNode(msg) {
 	// 撤回的消息不再显示引用内容
 	const quotePart = msg.recalled ? '' : quoteHtml(msg.quote);
 	bubble.innerHTML = head + quotePart + body + `<span class="bubble-meta">${timeLabel(ts)}</span>`;
+	if (!msg.recalled && msg.preview) {
+		const card = previewCardElement(msg.preview);
+		const content = bubble.querySelector('.bubble-content');
+		if (card && content) content.appendChild(card);
+	}
 
 	if (!isMe) wrap.appendChild(avatar);
 	wrap.appendChild(bubble);

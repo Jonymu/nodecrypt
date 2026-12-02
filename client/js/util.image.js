@@ -9,6 +9,16 @@ import {
 // Process and compress image file
 // 处理并压缩图片文件
 export async function processImage(file, callback) {
+	// GIF 不能走 canvas，否则动图会被压成一张静图
+	// GIFs must skip the canvas, otherwise the animation is lost
+	if (file && /^image\/gif$/i.test(file.type || '')) {
+		const gifReader = new FileReader();
+		gifReader.onload = function(e) {
+			callback(String(e.target.result || ''));
+		};
+		gifReader.readAsDataURL(file);
+		return;
+	}
 	// Create image element for loading file
 	// 创建图片元素用于加载文件
 	const img = new Image();

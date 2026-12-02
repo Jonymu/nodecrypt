@@ -18,6 +18,16 @@ let uploadModal = null;
 let selectedFiles = new Map();
 let fileIdCounter = 0;
 let onSendCallback = null;
+// 预览用到的临时 object URL，关弹窗时统一释放
+// Temporary object URLs for thumbnails, released when the modal closes
+const previewUrls = new Set();
+
+function releasePreviewUrls() {
+	previewUrls.forEach((url) => {
+		try { URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+	});
+	previewUrls.clear();
+}
 
 // Listen for language changes to update modal text
 // 监听语言变更以更新模态框文本
@@ -161,6 +171,7 @@ function hideUploadModal() {
 		uploadModal = null;
 		selectedFiles.clear();
 		onSendCallback = null;
+		releasePreviewUrls();
 		
 		// 通知主模块重置拖拽标志位
 		window.dispatchEvent(new CustomEvent('fileUploadModalClosed'));
@@ -292,13 +303,30 @@ function updateFileList() {
 	fileList.innerHTML = '';
 	
 	for (const [fileId, file] of selectedFiles) {
+		// 图片 / 视频给个缩略图，一眼能认出选了什么
+		// Thumbnails for images and videos so the selection is obvious
+		const type = file.type || '';
+		let thumb = `<div class="file-item-icon">${/^video\//.test(type) ? '🎬' : (/^image\//.test(type) ? '🖼️' : '📄')}</div>`;
+		if (/^image\//.test(type)) {
+			const url = URL.createObjectURL(file);
+			previewUrls.add(url);
+			thumb = `<img class="file-item-thumb" src="${url}" alt="">`;
+		} else if (/^video\//.test(type)) {
+			const url = URL.createObjectURL(file);
+			previewUrls.add(url);
+			thumb = `<video class="file-item-thumb" src="${url}" muted preload="metadata"></video>`;
+		}
+		const inlineNote = /^image\//.test(type) || /^video\//.test(type)
+			? `<span class="file-item-tag">${t('file.inline_hint', '聊天里直接显示')}</span>`
+			: '';
 		const fileItem = createElement('div', {
 			class: 'file-item',
 			'data-file-id': fileId
 		}, `
+			${thumb}
 			<div class="file-item-info">
 				<div class="file-item-name" title="${file.name}">${file.name}</div>
-				<div class="file-item-size">${formatFileSize(file.size)}</div>
+				<div class="file-item-size">${formatFileSize(file.size)}${inlineNote}</div>
 			</div>
 			<button class="file-item-remove" type="button" data-file-id="${fileId}">&times;</button>
 		`);

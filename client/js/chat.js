@@ -35,6 +35,7 @@ import {
 } from './util.composer.js';
 import {
 	maybeRenderPreview,
+	renderSavedPreview,
 	cancelPreview
 } from './util.linkPreview.js';
 
@@ -61,7 +62,8 @@ export function renderChatArea() {
 			mid: m.mid,
 			quote: m.quote,
 			mention: m.mention,
-			recalled: m.recalled
+			recalled: m.recalled,
+			preview: m.preview
 		};
 		if (m.type === 'me') addMsg(m.text, true, m.msgType || 'text', m.timestamp, meta);
 		else if (m.type === 'system') addSystemMsg(m.text, true, m.timestamp);
@@ -101,6 +103,23 @@ function imageContent(text) {
 	return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
 }
 
+// 视频：用浏览器的原生播放器，发出去就能直接点开看
+// Video: the native player, playable straight from the bubble
+function videoContent(text) {
+	const list = [];
+	if (text && typeof text === 'object' && Array.isArray(text.videos)) {
+		text.videos.forEach((item) => list.push(item));
+	} else if (typeof text === 'string') {
+		list.push(text);
+	}
+	return list.map((src) => {
+		if (typeof src !== 'string') return '';
+		if (!/^data:video\/|^blob:|^https?:\/\//i.test(src)) return '';
+		const safe = escapeHTML(src).replace(/javascript:/gi, '');
+		return `<video class="bubble-video" src="${safe}" controls playsinline preload="metadata"></video>`;
+	}).join('');
+}
+
 function quoteHtml(quote) {
 	if (!quote || (!quote.text && !quote.name)) return '';
 	const name = escapeHTML(quote.name || '');
@@ -119,17 +138,23 @@ function buildBubble(opts) {
 	if (meta && meta.mention) className += ' mention-me';
 	if (meta && meta.recalled) className += ' recalled';
 
+	const isImageBubble = msgType === 'image' || msgType === 'image_private' || msgType === 'image_thumb';
+	const isVideoBubble = msgType === 'video' || msgType === 'video_private';
+	if (isImageBubble) className += msgType === 'image_thumb' ? ' media-bubble thumb-bubble' : ' media-bubble';
+	if (isVideoBubble) className += ' media-bubble';
+
 	let contentHtml = '';
 	if (meta && meta.recalled) {
 		contentHtml = `<span class="bubble-content bubble-recalled">${t('msg.recalled', '消息已撤回')}</span>`;
-	} else if (msgType === 'image' || msgType === 'image_private') {
+	} else if (isImageBubble) {
 		contentHtml = imageContent(text);
+	} else if (isVideoBubble) {
+		contentHtml = videoContent(text);
 	} else if (msgType === 'file' || msgType === 'file_private') {
 		contentHtml = renderFileMessage(text, isMe);
 	} else {
 		contentHtml = textToHTML(typeof text === 'string' ? text : String(text == null ? '' : text));
 	}
-	if (meta && meta.recalled) contentHtml = '';
 
 	const bubble = document.createElement('div');
 	bubble.className = className;
@@ -190,6 +215,65 @@ function resetScrollState(chatArea) {
 	if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
 }
 
+// 给图片消息拍一张 64px 小图，存进本地记录当预览（原图太大不进 localStorage）
+// Make a 64px thumbnail for the local record; the original is far too big for localStorage
+function makeThumb(src) {
+	return new Promise((resolve) => {
+		try {
+			const img = new Image();
+			img.onload = () => {
+				try {
+					const size = 64;
+					const canvas = document.createElement('canvas');
+					canvas.width = size;
+					canvas.height = size;
+					const ctx = canvas.getContext('2d');
+					const side = Math.min(img.naturalWidth || size, img.naturalHeight || size);
+					ctx.drawImage(img, ((img.naturalWidth || size) - side) / 2, ((img.naturalHeight || size) - side) / 2, side, side, 0, 0, size, size);
+					resolve(canvas.toDataURL('image/webp', 0.6));
+				} catch (error) {
+					resolve('');
+				}
+			};
+			img.onerror = () => resolve('');
+			img.src = src;
+		} catch (error) {
+			resolve('');
+		}
+	});
+}
+
+function attachThumbs(mid, text) {
+	if (!mid || !text || !Array.isArray(text.images) || !text.images.length) return;
+	Promise.all(text.images.slice(0, 3).map(makeThumb)).then((list) => {
+		const thumbs = list.filter(Boolean);
+		if (!thumbs.length) return;
+		const rd = roomsData[activeRoomIndex];
+		const msg = findMessage(rd, mid);
+		if (!msg) return;
+		msg.thumbs = thumbs;
+		scheduleSave(rd);
+	}).catch(() => {});
+}
+
+// 预览卡片：新消息抓一次并存进本地记录，历史消息直接画存下来的那份
+// Preview cards: fetch once and save it, history just draws the saved copy
+function wirePreview(container, text, msgType, mid, isHistory, saved) {
+	if (!container) return;
+	if (saved) {
+		renderSavedPreview(container, saved);
+		return;
+	}
+	if (isHistory || !mid) return;
+	maybeRenderPreview(container, text, msgType, (data) => {
+		const rd = roomsData[activeRoomIndex];
+		const msg = findMessage(rd, mid);
+		if (!msg) return;
+		msg.preview = data;
+		scheduleSave(rd);
+	});
+}
+
 // Add a message to the chat area
 // 添加消息到聊天区域
 export function addMsg(text, isHistory = false, msgType = 'text', timestamp = null, meta = {}) {
@@ -214,9 +298,8 @@ export function addMsg(text, isHistory = false, msgType = 'text', timestamp = nu
 	const div = buildBubble({ isMe: true, text, msgType, ts, meta: { ...meta, mid } });
 	chatArea.appendChild(div);
 	afterAppend(chatArea, isHistory);
-	if (!isHistory) {
-		maybeRenderPreview(div.querySelector('.bubble-content'), text, msgType);
-	}
+	wirePreview(div.querySelector('.bubble-content'), text, msgType, mid || meta.mid, isHistory, meta.preview);
+	if (!isHistory && (msgType === 'image' || msgType === 'image_private')) attachThumbs(mid, text);
 	return div;
 }
 
@@ -253,9 +336,8 @@ export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, 
 	bubbleWrap.appendChild(main);
 	chatArea.appendChild(bubbleWrap);
 	afterAppend(chatArea, isHistory);
-	if (!isHistory) {
-		maybeRenderPreview(bubble.querySelector('.bubble-content'), msg, msgType);
-	}
+	wirePreview(bubble.querySelector('.bubble-content'), msg, msgType, meta.mid, isHistory, meta.preview);
+	if (!isHistory && (msgType === 'image' || msgType === 'image_private')) attachThumbs(meta.mid, msg);
 	return bubbleWrap;
 }
 

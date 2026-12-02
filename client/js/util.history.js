@@ -81,7 +81,19 @@ function compactText(msg) {
 		if (text.length > MAX_TEXT_CHARS) return { text: text.slice(0, MAX_TEXT_CHARS) + '…', msgType: type };
 		return { text, msgType: type };
 	}
+	// 图片消息：有缩略图就存缩略图，历史里还是能看见内容
+	if (Array.isArray(msg.thumbs) && msg.thumbs.length) {
+		const caption = text && typeof text === 'object' && typeof text.text === 'string' ? text.text : '';
+		return {
+			text: { text: caption, images: msg.thumbs.slice(0, 3) },
+			msgType: 'image_thumb'
+		};
+	}
 	if (text && typeof text === 'object') {
+		if (Array.isArray(text.videos) && text.videos.length) {
+			const caption = typeof text.text === 'string' ? text.text : '';
+			return { text: caption ? caption + ' [视频]' : '[视频]', msgType: 'text' };
+		}
 		if (Array.isArray(text.images) && text.images.length) {
 			const caption = typeof text.text === 'string' ? text.text : '';
 			return { text: caption ? caption + ' [图片]' : '[图片]', msgType: 'text' };
@@ -104,6 +116,21 @@ function compactQuote(quote) {
 	};
 }
 
+// 链接预览卡片：存字段不存整个响应，长度也掐一下
+// Link preview: store the fields, not the whole response, with length caps
+function compactPreview(preview) {
+	if (!preview || typeof preview !== 'object') return null;
+	const url = typeof preview.url === 'string' ? preview.url.slice(0, 500) : '';
+	if (!/^https?:\/\//i.test(url)) return null;
+	return {
+		url,
+		site: String(preview.site || '').slice(0, 60),
+		title: String(preview.title || '').slice(0, 140),
+		description: String(preview.description || '').slice(0, 220),
+		image: /^https?:\/\//i.test(preview.image || '') ? String(preview.image).slice(0, 500) : ''
+	};
+}
+
 function compactMessage(msg) {
 	if (msg && msg.sessionOnly) return null;
 	const compacted = compactText(msg);
@@ -118,6 +145,8 @@ function compactMessage(msg) {
 	if (msg.mention) out.mention = true;
 	const quote = compactQuote(msg.quote);
 	if (quote) out.quote = quote;
+	const preview = compactPreview(msg.preview);
+	if (preview) out.preview = preview;
 	if (msg.userName !== undefined) out.userName = msg.userName;
 	if (msg.avatar !== undefined) out.avatar = msg.avatar;
 	return out;

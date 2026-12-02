@@ -2,6 +2,14 @@
 // 导入必要的模块
 import { deflate, inflate } from 'fflate';
 import { showFileUploadModal } from './util.fileUpload.js';
+import { t } from './util.i18n.js';
+import {
+	splitMediaFiles,
+	imageToInline,
+	videoToInline,
+	MAX_INLINE_VIDEO,
+	isVideoFile
+} from './util.media.js';
 
 // 分卷大小统一配置
 const DEFAULT_VOLUME_SIZE = 256 * 1024; // 512KB
@@ -376,7 +384,30 @@ export function setupFileSend({
 // 处理文件上传
 async function handleFilesUpload(files, onSend) {
 	if (!files || files.length === 0) return;
-	
+
+	// 图片 / 小视频 / 动图直接发成内联消息，点开就能看
+	// Images, small videos and GIFs go inline so they are viewable right away
+	const { media, rest } = await splitMediaFiles(files);
+	if (media.length) {
+		for (const kind of ['image', 'video']) {
+			const list = media.filter((item) => item.kind === kind);
+			if (!list.length) continue;
+			const items = [];
+			for (const item of list) {
+				const dataUrl = kind === 'image' ? await imageToInline(item.file) : await videoToInline(item.file);
+				if (dataUrl) items.push(dataUrl);
+			}
+			if (items.length) onSend({ inline: { kind, items } });
+		}
+		// 超大的视频退回到分片传输
+		const bigVideo = files.find((file) => isVideoFile(file) && file.size > MAX_INLINE_VIDEO);
+		if (bigVideo && window.addSystemMsg) {
+			window.addSystemMsg(`${bigVideo.name} ${t('file.video_too_big', '超过内联上限，按文件发送')} (${Math.round(MAX_INLINE_VIDEO / 1024 / 1024)}MB)`);
+		}
+	}
+	if (!rest.length) return;
+	files = rest;
+
 	const fileId = generateFileId();
 	
 	try {

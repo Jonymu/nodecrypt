@@ -311,6 +311,37 @@ window.addEventListener('DOMContentLoaded', () => {
 		sendButton.addEventListener('click', sendMessage);
 	}
 	
+	// 内联媒体消息（图片 / 视频）
+	// Inline media message (image / video)
+	function sendInlineMedia(rd, inline) {
+		const kind = inline.kind === 'video' ? 'video' : 'image';
+		const content = kind === 'video' ? { text: '', videos: inline.items } : { text: '', images: inline.items };
+		const mid = newMessageId();
+		const meta = { mid };
+		if (rd.privateChatTargetId) {
+			const targetClient = rd.chat.channel[rd.privateChatTargetId];
+			if (!targetClient || !targetClient.shared) {
+				addSystemMsg(`${t('system.private_message_failed', 'Cannot send private message to')} ${rd.privateChatTargetName}.`);
+				return;
+			}
+			const messageType = kind + '_private';
+			const clientMessagePayload = {
+				a: 'm',
+				t: messageType,
+				d: content,
+				i: mid
+			};
+			const encryptedClientMessage = rd.chat.encryptClientMessage(clientMessagePayload, targetClient.shared);
+			const serverRelayPayload = { a: 'c', p: encryptedClientMessage, c: rd.privateChatTargetId };
+			const encryptedMessageForServer = rd.chat.encryptServerMessage(serverRelayPayload, rd.chat.serverShared);
+			rd.chat.sendMessage(encryptedMessageForServer);
+			addMsg(content, false, messageType, null, { ...meta, pt: rd.privateChatTargetId });
+			return;
+		}
+		rd.chat.sendChannelMessage(kind, content, { i: mid });
+		addMsg(content, false, kind, null, meta);
+	}
+
 	// 设置发送文件功能
 	// Setup file sending functionality
 	setupFileSend({
@@ -319,6 +350,13 @@ window.addEventListener('DOMContentLoaded', () => {
 		fileInputSelector: '.new-message-wrapper input[type="file"]', // 文件输入框选择器 / File input selector
 		onSend: (message) => {
 			const rd = roomsData[activeRoomIndex];
+			if (!rd || !rd.chat) return;
+			// 图片 / 视频 / 动图：内联发送，气泡里直接能看
+			// Images, videos and GIFs are sent inline and playable in the bubble
+			if (message && message.inline) {
+				sendInlineMedia(rd, message.inline);
+				return;
+			}
 			if (rd && rd.chat) {
 				const userName = rd.myUserName || '';
 				const msgWithUser = { ...message, userName };
