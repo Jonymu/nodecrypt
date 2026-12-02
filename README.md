@@ -56,7 +56,7 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh）。推送到 `main` 时 CI 也会构建并推送镜像，可以直接用预构建版本：
+镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh）。推送到 `main` 时会自动构建镜像（也可在 Actions 标签页手动运行 `Docker Build and Push`），可以直接用预构建版本：
 
 ```bash
 docker run -d --name nodecrypt -p 80:80 ghcr.io/jonymu/nodecrypt

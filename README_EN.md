@@ -56,7 +56,7 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh. CI also builds and pushes an image on every push to `main`, so you can use the prebuilt one:
+The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh. Every push to `main` builds the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt one is available too:
 
 ```bash
 docker run -d --name nodecrypt -p 80:80 ghcr.io/jonymu/nodecrypt
