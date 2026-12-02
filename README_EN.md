@@ -4,6 +4,16 @@
 
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
+## 🔗 Project Origin
+
+This project started from [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt) by [@shuaiplus](https://github.com/shuaiplus). It is now maintained independently and has diverged noticeably from upstream (SFU group calls, local chat history, UI and interaction changes).
+
+- **No upstream tracking**: there is no sync workflow; upstream changes have to be picked by hand.
+- **Independent releases**: deployment config, CI and the Docker image (`ghcr.io/jonymu/nodecrypt`) target this repository only.
+- **Want a version closer to the original design?** Use the [upstream repository](https://github.com/shuaiplus/nodecrypt).
+
+The cryptographic protocol and the three-layer key design come from upstream — credits to the original author.
+
 ## ✨ Features
 
 - **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
@@ -11,7 +21,6 @@
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
 - **Rich messages**: images and files (batch upload), emoji, avatars, multiple themes, English and Chinese UI.
 - **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
-- **Floating call window**: shrink a call into a draggable pill and keep chatting; on phones the front/rear camera can be switched.
 - **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded.
 - **No account**: join with an anonymous nickname, nothing is registered or persisted.
 
@@ -35,9 +44,7 @@ npm run build    # build the frontend into dist/
 npm run deploy   # deploy the Worker + static assets
 ```
 
-You need Node.js 18+ and a Cloudflare account (`npx wrangler login`). Calls with 3+ participants also need two secrets for the SFU relay — see "Enabling the SFU" below.
-
-Alternatively, use "Import from GitHub" in the Cloudflare dashboard with your own fork; every push then rebuilds and deploys automatically.
+You need Node.js 18+ and a Cloudflare account (`npx wrangler login`). Calls with 3+ participants also need two secrets for the SFU relay — see "Enabling the SFU" below. You can also use "Import from GitHub" in the Cloudflare dashboard with your own repository and get automatic deploys on every push.
 
 ### Local development
 
@@ -56,11 +63,7 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-The image runs the Node signaling server in `server/server.js`. It has no SFU relay, so calls with 3+ participants use mesh. Every push to `main` builds the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt one is available too:
-
-```bash
-docker run -d --name nodecrypt -p 80:80 ghcr.io/jonymu/nodecrypt
-```
+The image runs the Node signaling server in `server/server.js`; it has no SFU relay, so calls with 3+ participants use mesh. Pushes to `main` build the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt `ghcr.io/jonymu/nodecrypt` is available too.
 
 ## 📝 Project Introduction
 
@@ -72,16 +75,6 @@ NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowl
 - **Backend**: Cloudflare Workers + Durable Objects
 - **Transport**: WebSocket, bidirectional in real time
 - **Build**: Vite
-
-## 🔗 Project Origin
-
-This project started from [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt) by [@shuaiplus](https://github.com/shuaiplus). It has since diverged considerably (SFU group calls, local chat history, floating call window and rejoin, front/rear camera switching, UI and interaction changes) and is maintained as an **independent project**:
-
-- **No upstream tracking**: there is no upstream sync workflow and no automatic merge; upstream changes have to be picked by hand.
-- **Independent releases**: deployment config, CI and the Docker image (`ghcr.io/jonymu/nodecrypt`) all target this repository only.
-- **Want a version closer to the original design?** Use the [upstream repository](https://github.com/shuaiplus/nodecrypt).
-
-The cryptographic protocol and the three-layer key design come from upstream — credits to the original author.
 
 ## 🔐 Zero-Knowledge Architecture
 
@@ -108,23 +101,11 @@ The room password acts as a **key derivation factor**: `Final Shared Key = ECDH_
 
 ### Three-Layer Security
 
-#### Layer 1: RSA-2048 server identity
+**Layer 1 — RSA-2048 server identity**: the server generates a temporary RSA-2048 key pair on startup and rotates it every 24 hours; clients verify the public key on connect to stop man-in-the-middle attacks; the private key only lives in server memory and is never persisted.
 
-- The server generates a temporary RSA-2048 key pair on startup and rotates it every 24 hours
-- Clients verify the server public key on connect, preventing man-in-the-middle attacks
-- The private key only exists in server memory and is never persisted
+**Layer 2 — ECDH-P384 key agreement**: every client generates an independent P-384 key pair and establishes its own encrypted channel with the server.
 
-#### Layer 2: ECDH-P384 key agreement
-
-- Every client generates an independent elliptic-curve key pair (P-384)
-- Clients establish a shared key with the server through ECDH
-- Each client has its own encrypted channel to the server
-
-#### Layer 3: Hybrid symmetric encryption
-
-- **Client to server**: AES-256-CBC for control messages
-- **Client to client**: ChaCha20 for the actual chat content
-- Every message uses an independent IV and nonce
+**Layer 3 — Hybrid symmetric encryption**: AES-256-CBC between client and server, ChaCha20 between clients; every message uses an independent IV and nonce.
 
 ## 🔄 Complete Encryption Flow
 
@@ -179,16 +160,12 @@ sequenceDiagram
 
 Two buttons next to the message input: **Voice call** and **Video call** (WebRTC).
 
-- **1:1 and group calls**: in a two-member room the other member is called directly; with 3+ members a multi-select picker appears. You can also mark the call as **Open**, which shows a "Join call" banner to everyone in the room (mesh limit: 6 participants).
+- **1:1 and group calls**: in a two-member room the other member is called directly; with 3+ members a multi-select picker appears, or mark the call as **Open** and everyone in the room sees a "Join call" banner (mesh limit: 6 participants).
 - **Explicit consent**: the callee sees an incoming-call card, and media permissions are requested only after pressing Accept.
-- **Open calls**: non-participants see a floating banner with the host and participant count and can join or dismiss it at any time.
 - **Host**: the person who starts the call; when the host hangs up the whole call ends, while other members just leave.
 - **Signaling**: SDP / ICE travel through the existing end-to-end encrypted channel — direct invites point-to-point, open invites as an encrypted room broadcast. Neither the server nor other members can read them.
 - **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
-- **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
-- **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
-- **Camera flip**: on phones the button is always offered for video calls and switches front/rear through `facingMode` (no dependency on device enumeration, so it works even when the browser reports a single camera). The swap uses `replaceTrack` — no renegotiation, no interruption. Only the front preview is mirrored; the rear view keeps its real orientation.
-- **Rejoin**: after hanging up or declining, a "rejoin" banner stays **at the top of the page** (under the header) for as long as the call is running — open calls rejoin directly, invited calls ask the host to invite again.
+- **UI**: video grid, mute, camera toggle, hang up, participant count and timer; the call can be shrunk into a floating window, and after hanging up or declining you can rejoin from the banner at the top of the page.
 
 ### 3+ participants: SFU relay
 
@@ -199,9 +176,7 @@ Mesh upload grows with the participant count (6 people ≈ 5 upstream streams), 
 | 2 | P2P mesh | 1 stream |
 | 3–6 | SFU relay | 1 stream (fixed) |
 
-The host triggers the switch and everyone follows; video keeps playing (the status line briefly shows "switching to server relay").
-
-**Privacy boundary (important)**: an SFU terminates DTLS-SRTP, so the **server side can see the audio and video**.
+The host triggers the switch and everyone follows without interruption. **Privacy boundary (important)**: an SFU terminates DTLS-SRTP, so the **server side can see the audio and video**.
 
 | Content | 1:1 direct | 3+ (SFU relay) |
 |---|---|---|
@@ -209,7 +184,7 @@ The host triggers the switch and everyone follows; video keeps playing (the stat
 | Call signaling (SDP/ICE) | end-to-end encrypted | end-to-end encrypted |
 | Media | end-to-end encrypted (P2P) | **relayed through the server, visible to it** |
 
-In other words, 3+ trades upload bandwidth for media passing through the server. If media must never touch the server, keep the call at 2 participants. (Browser-side frame encryption leaves some receivers unable to decode the video, so it is not used.)
+In other words, 3+ trades upload bandwidth for media passing through the server. If media must never touch the server, keep the call at 2 participants.
 
 #### Enabling the SFU (Cloudflare Realtime)
 
@@ -223,23 +198,17 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 3. Deploy again: `npm run deploy`.
 
-The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker (an HTTP service cannot carry UDP media) — it flows between the browser and the Cloudflare edge.
+The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker — it flows between the browser and the Cloudflare edge.
 
 #### Automatic fallback
 
-In all of these cases the call falls back to mesh without dropping (only the upload grows) and appends one system message:
-
-- the two secrets above are not configured (`/api/sfu/*` returns 501)
-- Cloudflare returns an error or the network fails
-- a remote video still has no picture after 5 seconds (broken SFU forwarding) — the whole call drops back to P2P
-- the page is not a secure context
+The call falls back to mesh without dropping (only the upload grows) when the secrets are missing (`/api/sfu/*` returns 501), Cloudflare errors out or the network fails, a remote video still has no picture after 5 seconds, or the page is not a secure context.
 
 #### Compatibility and limits
 
 - Any modern WebRTC browser can use the SFU relay (no `Insertable Streams` requirement).
-- The SFU does not transcode, it only forwards RTP payloads, so there is no server-side transcoding or recording.
-- Upload is saved; **download is still N−1 streams** (you still receive everyone).
-- The local dev server has no SFU, so it always takes the fallback; test the real path once after configuring the secrets.
+- The SFU does not transcode, it only forwards RTP payloads, so there is no server-side transcoding or recording; upload is saved but **download is still N−1 streams**.
+- The local dev server has no SFU and always takes the fallback; test the real path once after configuring the secrets.
 
 ### TURN for symmetric NAT
 
@@ -256,19 +225,15 @@ Reset: `localStorage.removeItem('nodecrypt_ice_servers')`.
 
 ### Troubleshooting: the other side gets no incoming call
 
-- Call invites are point-to-point encrypted messages, so both sides must already be securely connected (each sees the other in the room).
-- Deploy `worker/index.js` together with the frontend (`npm run deploy`). A client-only update still works, but keeping both in sync is recommended.
-- If either side is still on an old page, reload it so the new code is loaded.
+Call invites are point-to-point encrypted messages, so both sides must already be securely connected (each sees the other in the room). Deploy `worker/index.js` together with the frontend, and reload either side that is still on an old page.
 
 ## 💾 Local Chat History
 
 Chat messages live in memory by default; browser-local saving can be enabled:
 
-- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with room name, nickname, last visit, message count and last message preview — one click enters the room. Entries can be removed one by one or cleared entirely.
-- Each room is stored in `localStorage` (`nodecrypt_history_v1`), so refresh, closing the tab or restarting the browser keeps it.
-- Records are keyed by room + nickname, so two accounts in the same browser do not overwrite each other.
-- To stay inside the ~5 MB quota: max 120 messages and ~120 KB of text per room; images and files are reduced to a `[image]` / `[file] filename` placeholder.
-- Everything stays **on this device** and is never uploaded; clearing browser data removes it. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
+- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with room name, nickname, last visit, message count and last message preview — one click enters the room; entries can be removed one by one or cleared entirely.
+- Stored in `localStorage` (`nodecrypt_history_v1`), keyed by room + nickname; at most 120 messages / ~120 KB per room, with images and files reduced to a placeholder.
+- Everything stays **on this device** and is never uploaded. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
 
 ## 🛠️ Technical Implementation
 
@@ -280,15 +245,12 @@ Chat messages live in memory by default; browser-local saving can be enabled:
 
 ## 🔬 Security Verification
 
-- **Encryption process**: browser devtools expose the full encrypt/decrypt path, confirming messages are ciphertext in transit.
-- **Traffic analysis**: packet captures show that all WebSocket payloads are unreadable ciphertext.
-- **Code audit**: all cryptography is open source and uses standard algorithms; independent audits are welcome.
+All cryptography is open source and uses standard algorithms; independent audits are welcome. Browser devtools expose the full encrypt/decrypt path, and packet captures show that every WebSocket payload is unreadable ciphertext.
 
 ## ⚠️ Security Recommendations
 
-- **Use a strong room password**: it directly determines end-to-end encryption strength.
-- **Keep it secret**: if the room password leaks, that room's traffic can be decrypted.
-- **Use a current browser**: for the security and performance of the crypto APIs.
+- Use a strong room password: it directly determines encryption strength, and if it leaks that room's traffic can be decrypted.
+- Use a current browser for the security and performance of the crypto APIs.
 
 ## 🤝 Security Contributions
 
