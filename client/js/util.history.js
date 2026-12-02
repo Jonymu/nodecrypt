@@ -18,10 +18,20 @@ export function roomKey(name) {
 	return String(name || '').trim().toLowerCase();
 }
 
-// 同一个房间 + 同一个昵称才共用一份记录：
+// 密码不同就是不同的房间（密钥不同），记录也必须分开存
+// Different passwords mean different keys, so the records must not collide
+export function passwordTag(password) {
+	const str = String(password || '');
+	if (!str) return 'nopw';
+	let hash = 5381;
+	for (let i = 0; i < str.length; i++) hash = ((hash << 5) + hash + str.charCodeAt(i)) >>> 0;
+	return hash.toString(36);
+}
+
+// 同一个房间 + 同一个昵称 + 同一个密码才共用一份记录：
 // 同一浏览器里两个账号（或两个标签页）不会互相覆盖聊天记录
-export function recordKey(roomName, userName) {
-	return `${roomKey(roomName)}::${String(userName || '').trim().toLowerCase()}`;
+export function recordKey(roomName, userName, password) {
+	return `${roomKey(roomName)}::${String(userName || '').trim().toLowerCase()}::${passwordTag(password)}`;
 }
 
 function readAll() {
@@ -200,6 +210,7 @@ function buildRecord(rd) {
 		name: rd.roomName || '',
 		password: rd.password || '',
 		userName: rd.myUserName || '',
+		pwTag: passwordTag(rd.password),
 		updatedAt: Date.now(),
 		messages,
 		privates: buildPrivates(rd)
@@ -209,7 +220,7 @@ function buildRecord(rd) {
 export function saveRoomNow(rd) {
 	if (!rd || !rd.roomName) return false;
 	const all = readAll();
-	const key = recordKey(rd.roomName, rd.myUserName);
+	const key = recordKey(rd.roomName, rd.myUserName, rd.password);
 	all.rooms[key] = buildRecord(rd);
 	return persist(all.rooms);
 }
@@ -234,24 +245,30 @@ export function flush() {
 	if (rd) saveRoomNow(rd);
 }
 
-export function loadRoom(name, userName) {
+export function loadRoom(name, userName, password) {
 	const all = readAll();
-	const rec = all.rooms[recordKey(name, userName)];
-	if (!rec || !Array.isArray(rec.messages)) return null;
-	return rec;
+	const rec = all.rooms[recordKey(name, userName, password)];
+	if (rec && Array.isArray(rec.messages)) return rec;
+	// 兼容旧版存法（key 里没有密码）
+	const legacy = all.rooms[`${roomKey(name)}::${String(userName || '').trim().toLowerCase()}`];
+	if (legacy && Array.isArray(legacy.messages)) return legacy;
+	return null;
 }
 
 // 同一个房间可能因为换过昵称而存了多份：找不到完全匹配的那份时，
 // 退回这个房间里最近更新的一份，避免「明明存过却什么都不显示」
 // The same room may be stored under an older nickname; fall back to the
 // newest record for that room so saved messages never silently disappear
-export function loadLatestRoom(name) {
+export function loadLatestRoom(name, password) {
 	const all = readAll();
 	const target = roomKey(name);
+	const tag = passwordTag(password);
 	let best = null;
 	Object.keys(all.rooms).forEach((key) => {
 		const rec = all.rooms[key];
 		if (!rec || roomKey(rec.name) !== target) return;
+		// 只认同一个密码的记录
+		if (rec.pwTag && rec.pwTag !== tag) return;
 		if (!Array.isArray(rec.messages) || !rec.messages.length) return;
 		if (!best || (rec.updatedAt || 0) > (best.updatedAt || 0)) {
 			best = { key, ...rec };
@@ -276,9 +293,9 @@ export function listRooms() {
 		.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
-export function removeRoom(name, userName) {
+export function removeRoom(name, userName, password) {
 	const all = readAll();
-	const key = recordKey(name, userName);
+	const key = recordKey(name, userName, password);
 	if (!all.rooms[key]) return;
 	delete all.rooms[key];
 	persist(all.rooms);

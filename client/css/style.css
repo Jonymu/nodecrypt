@@ -3558,3 +3558,19 @@ h2{
 .toast-error {
 	background: rgba(197, 48, 48, 0.95);
 }
+
+/* 侧边栏：同名房间序号 / 密码锁 */
+.room-dup {
+	margin-left: 6px;
+	padding: 0 5px;
+	border-radius: 6px;
+	background: #eef2f7;
+	color: #6b7280;
+	font-size: 11px;
+}
+
+.room-lock {
+	margin-left: 4px;
+	font-size: 11px;
+	opacity: 0.75;
+}

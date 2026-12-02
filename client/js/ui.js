@@ -441,10 +441,12 @@ export function loginFormHandler(modal) {
 			btn = document.querySelector('#login-form .login-btn');
 			roomInput = document.getElementById('roomName')
 		}
-		// 房间名不区分大小写、忽略首尾空格，同一个名字不能开两个房间
-		// Room names are unique per browser, case and surrounding spaces ignored
+		// 同名 + 同密码才算重复；同名不同密码是不同的加密房间，允许同时开
+		// Same name AND same password is a duplicate; a different password is a
+		// separate encrypted room and may be opened side by side
 		const wanted = String(roomName || '').trim().toLowerCase();
-		const exists = !!wanted && roomsData.some(rd => String(rd.roomName || '').trim().toLowerCase() === wanted);
+		const exists = !!wanted && roomsData.some(rd => String(rd.roomName || '').trim().toLowerCase() === wanted
+			&& String(rd.password || '') === String(password || ''));
 		if (roomInput) {
 			roomInput.style.border = '';
 			roomInput.style.background = '';
@@ -466,7 +468,7 @@ export function loginFormHandler(modal) {
 				roomInput._warnTip = warnTip;
 				roomInput.focus()
 			}
-			showToast(t('ui.node_exists', '房间已存在，换一个名字'));
+			showToast(t('ui.node_exists', '这个房间已经开着了，换一个名字或密码'));
 			if (btn) {
 				btn.disabled = false;
 				btn.innerText = t('ui.enter', 'ENTER')
@@ -798,7 +800,7 @@ function historyItem(room) {
 	const openViewer = () => openHistoryViewer(room.key, {
 		onEnter: enterHistoryRoom,
 		onDelete: (rec) => {
-			removeRoom(rec.name || room.name, rec.userName || room.userName);
+			removeRoom(rec.name || room.name, rec.userName || room.userName, rec.password || room.password);
 			renderHistoryPanel();
 		}
 	});
@@ -823,7 +825,7 @@ function renderHistoryPanel() {
 	const all = listRooms();
 	const seenRooms = new Set();
 	const rooms = all.filter((room) => {
-		const key = String(room.name || room.key || '').trim().toLowerCase();
+		const key = String(room.name || room.key || '').trim().toLowerCase() + '::' + String(room.pwTag || '');
 		if (!key || seenRooms.has(key)) return false;
 		seenRooms.add(key);
 		return true;

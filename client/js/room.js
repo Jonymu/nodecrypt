@@ -118,6 +118,12 @@ export function renderRooms(activeId = 0) {
 			onclick: () => switchRoom(i)
 		});
 		const safeRoomName = escapeHTML(rd.roomName);
+		// 同名不同密码的房间要能区分：带锁图标 + 序号
+		// Same name with a different password: show a lock and an ordinal
+		const sameName = roomsData.filter((other) => String(other.roomName || '').trim().toLowerCase() === String(rd.roomName || '').trim().toLowerCase());
+		let tag = '';
+		if (sameName.length > 1) tag += `<span class="room-dup">${sameName.indexOf(rd) + 1}</span>`;
+		if (rd.password) tag += '<span class="room-lock" aria-hidden="true">🔒</span>';
 		let unreadHtml = '';
 		if (rd.mentionedCount && i !== activeId) {
 			// 被 @ 时优先显示提醒样式，数字仍是未读数
@@ -126,7 +132,8 @@ export function renderRooms(activeId = 0) {
 		} else if (rd.unreadCount && i !== activeId) {
 			unreadHtml = `<span class="room-unread-badge">${rd.unreadCount>99?'99+':rd.unreadCount}</span>`
 		}
-		div.innerHTML = `<div class="info"><div class="title">#${safeRoomName}</div></div>${unreadHtml}`;
+		div.innerHTML = `<div class="info"><div class="title">#${safeRoomName}${tag}</div></div>${unreadHtml}`;
+		div.title = rd.password ? `${rd.roomName} · ${t('ui.has_password', '带密码')}` : rd.roomName;
 		roomList.appendChild(div)
 	})
 }
@@ -143,7 +150,7 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 		localStorage.setItem('nodecrypt_last_user', userName);
 	} catch (error) { /* ignore */ }
 	// 恢复上次的聊天记录（只在本机），进入房间后立刻能看到之前的对话
-	const saved = loadRoom(roomName, userName) || loadLatestRoom(roomName);
+	const saved = loadRoom(roomName, userName, password) || loadLatestRoom(roomName, password);
 	if (saved && Array.isArray(saved.messages) && saved.messages.length) {
 		newRd.messages = saved.messages.slice();
 	}
