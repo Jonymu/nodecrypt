@@ -105,6 +105,16 @@ export class SfuConnection {
 
 	async open() {
 		if (this.pc) return this.pc;
+		if (this.opening) return this.opening;      // 并发只建一次会话
+		this.opening = this.createConnection();
+		try {
+			return await this.opening;
+		} finally {
+			this.opening = null;
+		}
+	}
+
+	async createConnection() {
 		const created = await this.request('POST', '/session', {});
 		if (!created.sessionId) throw new SfuError('NO_SESSION', 'SFU 未返回 sessionId', created);
 		this.sessionId = created.sessionId;
@@ -138,6 +148,8 @@ export class SfuConnection {
 	publish(stream, options = {}) {
 		return this.enqueue(async () => {
 			const pc = await this.open();
+			const sessionId = this.sessionId;
+			if (!sessionId) throw new SfuError('NO_SESSION', 'SFU 会话已失效');
 			const prepare = options.prepareSender || (() => {});
 			const tracks = stream.getTracks();
 			if (tracks.length === 0) throw new SfuError('NO_TRACKS', '没有可发布的轨道');
@@ -159,7 +171,7 @@ export class SfuConnection {
 					trackName: entry.trackName
 				}))
 			};
-			const res = await this.request('POST', `/session/${this.sessionId}/publish`, payload);
+			const res = await this.request('POST', `/session/${sessionId}/publish`, payload);
 			const answer = res.answer || res.sessionDescription;
 			if (!answer || !answer.sdp) throw new SfuError('NO_ANSWER', 'SFU 未返回应答', res);
 			await pc.setRemoteDescription(answer);
@@ -179,7 +191,9 @@ export class SfuConnection {
 			const wanted = (publications || []).filter((p) => p && p.sessionId && p.trackName);
 			if (wanted.length === 0) return { subscribed: [] };
 			const pc = await this.open();
-			const res = await this.request('POST', `/session/${this.sessionId}/subscribe`, {
+			const sessionId = this.sessionId;
+			if (!sessionId) throw new SfuError('NO_SESSION', 'SFU 会话已失效');
+			const res = await this.request('POST', `/session/${sessionId}/subscribe`, {
 				tracks: wanted.map((p) => ({ sessionId: p.sessionId, trackName: p.trackName }))
 			});
 			const offer = res.offer || res.sessionDescription;
@@ -201,7 +215,7 @@ export class SfuConnection {
 			await pc.setRemoteDescription(offer);
 			await pc.setLocalDescription(await pc.createAnswer());
 			await waitIceComplete(pc);
-			await this.request('PUT', `/session/${this.sessionId}/renegotiate`, {
+			await this.request('PUT', `/session/${sessionId}/renegotiate`, {
 				sdp: { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
 			});
 			return { subscribed: (res.results || []).map((item) => item.mid) };

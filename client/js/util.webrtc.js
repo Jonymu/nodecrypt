@@ -267,8 +267,14 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 
 async function onOffer(clientId, name, data) {
 	if (state.transport === 'sfu') {
-		// 对方已经退回点对点（说明 SFU 那条腿断了），我们也退回再处理这个 offer。
-		// 之前这里直接 return 会把 offer 丢掉，双方卡在“连接中…”再也起不来。
+		const healthy = state.sfu && state.sfu.pc
+			&& ['new', 'connecting', 'connected'].includes(state.sfu.pc.connectionState);
+		if (healthy) {
+			// 切换瞬间可能还有 mesh 时代的 offer 在路上：别被它带偏，提醒对方也切到 SFU
+			signal('sfu-start', { epoch: state.sfuEpoch }, clientId);
+			return;
+		}
+		// SFU 这条腿已经不可用，退回点对点再处理这个 offer
 		fallbackToMesh('peer_fallback');
 	}
 	if (!inCall() || (data.sessionId && data.sessionId !== state.sessionId)) {
@@ -785,7 +791,7 @@ async function beginSfu() {
 			// 先把两把密钥派生好，publish 时必须能同步挂加密
 			await ensureCtx(selfId, 'camera', epoch);
 			await ensureCtx(selfId, 'microphone', epoch);
-			if (!inCall() || state.transport !== 'sfu') return;
+			if (!inCall() || state.transport !== 'sfu' || state.sfu !== conn) return;
 			await conn.publish(state.localStream, {
 				prepareSender: (sender, track, trackName) => {
 					const ctx = state.sfuCtx.get(ctxKey(selfId, trackName, epoch));
