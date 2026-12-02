@@ -49,9 +49,19 @@ Two buttons next to the message input: **Voice call** and **Video call** (WebRTC
 - **Media**: 1:1 calls are direct DTLS-SRTP peer-to-peer; **from 3 participants the call switches to an SFU relay** (next section), so each client uploads exactly one stream.
 - **UI**: video grid, mute, camera toggle, hang up, participant count and timer; full-screen mobile layout with safe-area support.
 - **Floating window**: minimize an ongoing call into a draggable pill (participant count + timer) while you keep chatting; tap it or press "expand" to return.
-- **Camera flip**: on phones with more than one camera, switch mid-call via `replaceTrack` — no renegotiation, no interruption.
+- **Camera flip**: on phones the button is always offered for video calls and switches front/back through `facingMode` (no dependency on device enumeration, so it works even when Chrome reports a single camera); the swap uses `replaceTrack` — no renegotiation, no interruption. On desktop it appears only when more than one camera exists.
 - **Rejoin**: after hanging up or declining, the banner keeps a "rejoin" entry for as long as the call is still running — public calls rejoin directly, invited calls ask the host to invite again.
 - Requires **HTTPS or localhost** (browsers only allow `getUserMedia` in a secure context).
+
+## 💾 Local chat history
+
+Chat messages used to live only in memory and vanished on refresh. They can now be kept in the browser:
+
+- The login page lists **Recently visited** rooms (name, nickname, last visit, message count) — one click re-enters with the password filled in;
+- Per-room history is stored in `localStorage` (`nodecrypt_history_v1`), so refresh, closing the tab, or restarting the browser keeps it;
+- Records are keyed by room + nickname, so two accounts in the same browser do not overwrite each other;
+- To stay inside the ~5 MB quota: max 120 messages and ~120 KB of text per room, and images/files are reduced to a `[image]` / `[file] filename` placeholder;
+- Everything stays **on this device** and is never uploaded; clearing browser data removes it. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
 
 ### 3+ participants: SFU relay
 

@@ -33,6 +33,14 @@ const LANGUAGES = {
 			'ui.me': ' (me)',
 			'ui.anonymous': 'Anonymous',
 			'ui.start_private_chat': 'Select for private chat',
+			'ui.recent_rooms': 'Recently visited',
+			'ui.recent_remove': 'Remove from history',
+			'ui.messages_unit': 'messages',
+			'ui.message_one_unit': 'message',
+			'ui.just_now': 'just now',
+			'ui.minutes_ago': 'min ago',
+			'ui.hours_ago': 'h ago',
+			'ui.days_ago': 'd ago',
 			
 			// Settings panel
 			'settings.title': 'Settings',
@@ -236,6 +244,14 @@ const LANGUAGES = {
 			'ui.me': '（我）',
 			'ui.anonymous': '匿名用户',
 			'ui.start_private_chat': '选择用户开始私信',
+			'ui.recent_rooms': '最近进入',
+			'ui.recent_remove': '移除记录',
+			'ui.messages_unit': '条',
+			'ui.message_one_unit': '条',
+			'ui.just_now': '刚刚',
+			'ui.minutes_ago': '分钟前',
+			'ui.hours_ago': '小时前',
+			'ui.days_ago': '天前',
 			
 			// Settings panel
 			'settings.title': '设置',

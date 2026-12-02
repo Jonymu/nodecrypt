@@ -21,6 +21,11 @@ import {
 	createElement
 } from './util.dom.js';
 import { t } from './util.i18n.js';
+import {
+	loadRoom,
+	scheduleSave,
+	flush as flushHistory
+} from './util.history.js';
 let roomsData = [];
 let activeRoomIndex = -1;
 
@@ -100,6 +105,11 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	newRd.roomName = roomName;
 	newRd.myUserName = userName;
 	newRd.password = password;
+	// 恢复上次的聊天记录（只在本机），进入房间后立刻能看到之前的对话
+	const saved = loadRoom(roomName, userName);
+	if (saved && Array.isArray(saved.messages) && saved.messages.length) {
+		newRd.messages = saved.messages.slice();
+	}
 	roomsData.push(newRd);
 	const idx = roomsData.length - 1;
 	switchRoom(idx);
@@ -128,7 +138,7 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 				closed = true;
 				onResult(true)
 			}
-			addSystemMsg(t('system.secured', 'connection secured'))
+			addSystemMsg(t('system.secured', 'connection secured'), false, null, true)
 		},
 		onClientSecured: (user) => handleClientSecured(idx, user),
 		onClientList: (list, selfId) => handleClientList(idx, list, selfId),
@@ -199,6 +209,7 @@ export function handleClientSecured(idx, user) {
 			type: 'system',
 			text: msg
 		});
+		scheduleSave(rd);
 		if (activeRoomIndex === idx) addSystemMsg(msg, true);
 		if (window.notifyMessage) {
 			window.notifyMessage(rd.roomName, 'system', msg)
@@ -228,6 +239,7 @@ export function handleClientLeft(idx, clientId) {
 		type: 'system',
 		text: msg
 	});
+	scheduleSave(rd);
 	if (activeRoomIndex === idx) addSystemMsg(msg, true);
 	rd.userList = rd.userList.filter(u => u.clientId !== clientId);
 	delete rd.userMap[clientId];
@@ -341,6 +353,8 @@ export function handleClientMessage(idx, msg) {
 		timestamp: Date.now()
 	});
 
+	scheduleSave(newRd);
+
 	// Only add message to chat display if it's for the active room
 	if (activeRoomIndex === idx) {
 		if (window.addOtherMsg) {
@@ -379,6 +393,8 @@ export function togglePrivateChat(targetId, targetName) {
 export function exitRoom() {
 	window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-room-switch'));
 	if (activeRoomIndex >= 0 && roomsData[activeRoomIndex]) {
+		scheduleSave(roomsData[activeRoomIndex]);
+		flushHistory();
 		const chatInst = roomsData[activeRoomIndex].chat;
 		if (chatInst && typeof chatInst.destruct === 'function') {
 			chatInst.destruct()

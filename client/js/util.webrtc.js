@@ -78,6 +78,7 @@ const state = {
 	rejoin: false,           // 当前横幅是否是“重新加入”
 	sessionPeers: new Set(), // 本次通话邀请过/参与过的 clientId（结束时逐个通知，含未接与已离开的）
 	switchCameraBusy: false, // 切换摄像头进行中
+	facing: 'user',          // 当前摄像头朝向（user 前置 / environment 后置）
 	sfuStallRetries: new Map(), // clientId -> 已为重试重建过几次
 	sfuRestarts: 0,          // 本次通话重建 SFU 的次数
 	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[] }
@@ -1350,6 +1351,7 @@ async function acquireMedia(type) {
 
 	try {
 		state.localStream = await navigator.mediaDevices.getUserMedia(constraints);
+		state.facing = 'user';
 		return state.localStream;
 	} catch (error) {
 		if (wantVideo && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')) {
@@ -1764,19 +1766,34 @@ function initFloatDrag() {
 /* 摄像头切换                                                          */
 /* ------------------------------------------------------------------ */
 
+// 摄像头枚举只在拿到权限后才可信；手机上有时只报一个设备，
+// 但 facingMode 依然能切前后摄，所以不能只靠数量判断
 async function updateFlipButton() {
 	const btn = $id('nc-call-flip');
 	if (!btn) return;
 	let show = false;
-	if (state.callType === 'video' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
-		try {
-			const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-			show = devices.length > 1;
-		} catch (error) {
-			show = false;
+	if (state.callType === 'video' && state.localStream) {
+		if (isMobileDevice()) {
+			show = true;
+		} else if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+			try {
+				const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+				show = devices.length > 1;
+			} catch (error) {
+				show = false;
+			}
 		}
 	}
 	btn.classList.toggle('nc-call-hidden', !show);
+}
+
+// 当前面向：优先看轨道设置，其次看上次切换的结果
+function currentFacing() {
+	const track = state.localStream && state.localStream.getVideoTracks()[0];
+	const settings = (track && typeof track.getSettings === 'function') ? track.getSettings() : null;
+	if (settings && settings.facingMode === 'environment') return 'environment';
+	if (settings && settings.facingMode === 'user') return 'user';
+	return state.facing || 'user';
 }
 
 // 切换前后摄像头：换一条采集轨，再给所有发送端 replaceTrack（不需要重新协商）
@@ -1786,27 +1803,48 @@ async function switchCamera() {
 	if (!stream) return;
 	state.switchCameraBusy = true;
 	try {
-		const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-		if (devices.length < 2) {
+		const current = stream.getVideoTracks()[0];
+		const want = currentFacing() === 'environment' ? 'user' : 'environment';
+		const base = {
+			width: { ideal: isMobileDevice() ? 640 : 1280 },
+			height: { ideal: isMobileDevice() ? 480 : 720 },
+			frameRate: { ideal: 30, max: 30 }
+		};
+		let captured = null;
+		// 1) 先用 facingMode 切面向：手机上前置/后置最可靠，不依赖 enumerateDevices 的条数
+		try {
+			captured = await navigator.mediaDevices.getUserMedia({
+				video: { ...base, facingMode: { exact: want } },
+				audio: false
+			});
+		} catch (error) {
+			console.warn('[webrtc] facingMode switch failed', error);
+		}
+		// 2) 再退回按设备列表轮换
+		if (!captured) {
+			const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+			if (devices.length > 1) {
+				const currentId = current && typeof current.getSettings === 'function' ? (current.getSettings().deviceId || '') : '';
+				const index = Math.max(0, devices.findIndex((d) => d.deviceId === currentId));
+				const next = devices[(index + 1) % devices.length];
+				try {
+					captured = await navigator.mediaDevices.getUserMedia({
+						video: { ...base, deviceId: { exact: next.deviceId } },
+						audio: false
+					});
+				} catch (error) {
+					console.warn('[webrtc] deviceId switch failed', error);
+				}
+			}
+		}
+		if (!captured) {
 			systemMsg(t('call.no_other_camera', '没有其他摄像头可切换'));
 			return;
 		}
-		const current = stream.getVideoTracks()[0];
-		const currentId = current && current.getSettings ? (current.getSettings().deviceId || '') : '';
-		const index = Math.max(0, devices.findIndex((d) => d.deviceId === currentId));
-		const next = devices[(index + 1) % devices.length];
-		const captured = await navigator.mediaDevices.getUserMedia({
-			video: {
-				deviceId: { exact: next.deviceId },
-				width: { ideal: isMobileDevice() ? 640 : 1280 },
-				height: { ideal: isMobileDevice() ? 480 : 720 },
-				frameRate: { ideal: 30, max: 30 }
-			},
-			audio: false
-		});
 		const track = captured.getVideoTracks()[0];
 		if (!track) return;
 		track.enabled = !state.camOff;
+		state.facing = want;
 		if (current) stream.removeTrack(current);
 		stream.addTrack(track);
 		const swap = async (pc) => {
@@ -1837,6 +1875,8 @@ function attachSelfStream() {
 	tile.video.muted = true;
 	playVideo(tile.video);
 	updateTileVideo(tile);
+	// 媒体到手后再决定要不要显示翻转按钮（没有权限时设备枚举不可靠）
+	updateFlipButton();
 }
 
 function attachRemoteStream(clientId, stream) {
@@ -2427,6 +2467,11 @@ export function initWebRTC() {
 		if ($id('nc-call-overlay')) localizeStaticUI();
 		updateHeader();
 	});
+
+	// 插拔/切换摄像头后重新判断按钮是否需要显示
+	if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+		navigator.mediaDevices.addEventListener('devicechange', () => { updateFlipButton(); });
+	}
 
 	window.addEventListener('keydown', (event) => {
 		if (event.key !== 'Escape') return;

@@ -25,6 +25,10 @@ import {
 import {
 	updateChatInputStyle
 } from './chat.js';
+import {
+	listRooms,
+	removeRoom
+} from './util.history.js';
 
 // Utility functions for security and error handling
 // 安全和错误处理工具函数
@@ -586,6 +590,94 @@ export function initLoginForm() {
 	// 为登录页面添加class，用于手机适配
 	// Add class to login page for mobile adaptation
 	document.body.classList.add('login-page');
+
+	renderRecentRooms();
+}
+
+// 相对时间：刚刚 / x 分钟前 / x 小时前 / x 天前
+function relativeTime(ts) {
+	if (!ts) return '';
+	const diff = Date.now() - ts;
+	if (diff < 60000) return t('ui.just_now', '刚刚');
+	if (diff < 3600000) return `${Math.floor(diff / 60000)} ${t('ui.minutes_ago', '分钟前')}`;
+	if (diff < 86400000) return `${Math.floor(diff / 3600000)} ${t('ui.hours_ago', '小时前')}`;
+	return `${Math.floor(diff / 86400000)} ${t('ui.days_ago', '天前')}`;
+}
+
+// 登录页底部的“最近进入”列表：点一下就能带着聊天记录回到那个房间
+export function renderRecentRooms() {
+	const loginContainer = document.getElementById('login-container');
+	if (!loginContainer) return;
+	const card = loginContainer.querySelector('.flip-card');
+	let panel = document.getElementById('recent-rooms');
+	if (!panel) {
+		panel = document.createElement('div');
+		panel.id = 'recent-rooms';
+		panel.className = 'recent-rooms';
+		loginContainer.insertBefore(panel, card ? card.nextSibling : null);
+	}
+	const rooms = listRooms();
+	if (!rooms.length) {
+		panel.style.display = 'none';
+		panel.innerHTML = '';
+		return;
+	}
+	panel.style.display = '';
+	panel.innerHTML = '';
+	const title = document.createElement('div');
+	title.className = 'recent-rooms-title';
+	title.textContent = t('ui.recent_rooms', '最近进入');
+	panel.appendChild(title);
+
+	const list = document.createElement('div');
+	list.className = 'recent-rooms-list';
+	rooms.slice(0, 8).forEach((room) => {
+		const item = document.createElement('div');
+		item.className = 'recent-room-item';
+
+		const enter = document.createElement('button');
+		enter.type = 'button';
+		enter.className = 'recent-room-enter';
+		const nameEl = document.createElement('span');
+		nameEl.className = 'recent-room-name';
+		nameEl.textContent = room.name || room.key;
+		const metaEl = document.createElement('span');
+		metaEl.className = 'recent-room-meta';
+		const count = Array.isArray(room.messages) ? room.messages.length : 0;
+		const unit = count === 1 ? t('ui.message_one_unit', '条') : t('ui.messages_unit', '条');
+		metaEl.textContent = `${room.userName || ''} · ${relativeTime(room.updatedAt)} · ${count} ${unit}`;
+		enter.appendChild(nameEl);
+		enter.appendChild(metaEl);
+		enter.addEventListener('click', () => {
+			const nameInput = document.getElementById('roomName');
+			const pwdInput = document.getElementById('password');
+			const userInput = document.getElementById('userName');
+			if (!nameInput) return;
+			nameInput.value = room.name || '';
+			if (pwdInput) pwdInput.value = room.password || '';
+			if (userInput && !userInput.value.trim()) userInput.value = room.userName || '';
+			const form = document.getElementById('login-form');
+			if (!form) return;
+			if (typeof form.requestSubmit === 'function') form.requestSubmit();
+			else form.dispatchEvent(new Event('submit', { cancelable: true }));
+		});
+
+		const remove = document.createElement('button');
+		remove.type = 'button';
+		remove.className = 'recent-room-remove';
+		remove.title = t('ui.recent_remove', '移除记录');
+		remove.textContent = '×';
+		remove.addEventListener('click', (event) => {
+			event.stopPropagation();
+			removeRoom(room.name || room.key, room.userName);
+			renderRecentRooms();
+		});
+
+		item.appendChild(enter);
+		item.appendChild(remove);
+		list.appendChild(item);
+	});
+	panel.appendChild(list);
 }
 
 // Listen for language change events to refresh UI
