@@ -332,7 +332,9 @@ export function createUserItem(user, isMe) {
 	div.className = 'member' + (isMe ? ' me' : '') + (isPrivateTarget ? ' private-chat-active' : '');
 	const rawName = user.userName || user.username || user.name || '';
 	const safeUserName = escapeHTML(rawName);
-	div.innerHTML = `<span class="avatar"></span><div class="member-info"><div class="member-name">${safeUserName}${isMe?t('ui.me', ' (me)'):''}</div></div>`;
+	const unread = (!isMe && rd && rd.privateUnread) ? (rd.privateUnread[String(rawName).toLowerCase()] || 0) : 0;
+	const badge = unread ? `<span class="member-private-badge">${unread > 9 ? '9+' : unread}</span>` : '';
+	div.innerHTML = `<span class="avatar"></span><div class="member-info"><div class="member-name">${safeUserName}${isMe?t('ui.me', ' (me)'):''}${badge}</div></div>`;
 	const avatarEl = div.querySelector('.avatar');
 	if (avatarEl) applyAvatar(avatarEl, rawName);
 	if (!isMe) {

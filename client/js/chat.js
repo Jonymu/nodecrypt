@@ -6,7 +6,9 @@ import {
 } from './util.avatar.js';
 import {
 	roomsData,
-	activeRoomIndex
+	activeRoomIndex,
+	currentThread,
+	togglePrivateChat
 } from './room.js';
 import {
 	escapeHTML,
@@ -57,7 +59,11 @@ export function renderChatArea() {
 		return
 	}
 	chatArea.innerHTML = '';
-	roomsData[activeRoomIndex].messages.forEach(m => {
+	// 私聊模式只画私聊线程，房间消息不掺进来
+	// In private mode only the private thread is drawn
+	const thread = currentThread(roomsData[activeRoomIndex]);
+	const list = thread && Array.isArray(thread.messages) ? thread.messages : [];
+	list.forEach(m => {
 		const meta = {
 			mid: m.mid,
 			quote: m.quote,
@@ -356,8 +362,10 @@ export function addMsg(text, isHistory = false, msgType = 'text', timestamp = nu
 	let ts = isHistory ? timestamp : (timestamp || Date.now());
 	if (!ts) return;
 	const mid = meta.mid || null;
+	const rd = roomsData[activeRoomIndex];
 	if (!isHistory && activeRoomIndex >= 0) {
-		roomsData[activeRoomIndex].messages.push({
+		const store = currentThread(rd);
+		(store.messages || (store.messages = [])).push({
 			type: 'me',
 			text,
 			msgType,
@@ -367,17 +375,31 @@ export function addMsg(text, isHistory = false, msgType = 'text', timestamp = nu
 			mention: !!meta.mention,
 			pt: meta.pt || null
 		});
-		scheduleSave(roomsData[activeRoomIndex])
+		scheduleSave(rd)
 	}
 	const chatArea = $id('chat-area');
 	if (!chatArea) return;
-	const div = buildBubble({ isMe: true, text, msgType, ts, meta: { ...meta, mid } });
-	chatArea.appendChild(div);
+	const bubble = buildBubble({ isMe: true, text, msgType, ts, meta: { ...meta, mid } });
+
+	// 自己发的消息也带头像和名字，左右两侧看起来对称
+	// Own messages get an avatar and name too, mirroring the other side
+	const wrap = createElement('div', { class: 'bubble-own-wrap' });
+	const main = createElement('div', { class: 'bubble-own-main' });
+	const nameEl = createElement('div', { class: 'bubble-own-name' });
+	nameEl.textContent = (rd && rd.myUserName) || t('ui.me_short', '我');
+	main.appendChild(nameEl);
+	main.appendChild(bubble);
+	const avatarEl = createElement('span', { class: 'avatar bubble-own-avatar' });
+	applyAvatar(avatarEl, (rd && rd.myUserName) || 'me');
+	wrap.appendChild(main);
+	wrap.appendChild(avatarEl);
+
+	chatArea.appendChild(wrap);
 	afterAppend(chatArea, isHistory);
-	wirePreview(div.querySelector('.bubble-content'), text, msgType, mid || meta.mid, isHistory, meta.preview);
-	hydrateAudio(div);
+	wirePreview(bubble.querySelector('.bubble-content'), text, msgType, mid || meta.mid, isHistory, meta.preview);
+	hydrateAudio(wrap);
 	if (!isHistory && (msgType === 'image' || msgType === 'image_private')) attachThumbs(mid, text);
-	return div;
+	return bubble;
 }
 
 // Add a message from another user to the chat area
@@ -447,10 +469,24 @@ export function addSystemMsg(text, isHistory = false, timestamp = null, sessionO
 /* 撤回                                                                */
 /* ------------------------------------------------------------------ */
 
+function messageLists(rd) {
+	const lists = [];
+	if (rd && Array.isArray(rd.messages)) lists.push(rd.messages);
+	if (rd && rd.privates) {
+		Object.keys(rd.privates).forEach((key) => {
+			const thread = rd.privates[key];
+			if (thread && Array.isArray(thread.messages)) lists.push(thread.messages);
+		});
+	}
+	return lists;
+}
+
 function findMessage(rd, mid) {
-	if (!rd || !Array.isArray(rd.messages) || !isSafeMid(mid)) return null;
-	for (let i = rd.messages.length - 1; i >= 0; i--) {
-		if (rd.messages[i] && rd.messages[i].mid === mid) return rd.messages[i];
+	if (!rd || !isSafeMid(mid)) return null;
+	for (const list of messageLists(rd)) {
+		for (let i = list.length - 1; i >= 0; i--) {
+			if (list[i] && list[i].mid === mid) return list[i];
+		}
 	}
 	return null;
 }
@@ -689,6 +725,36 @@ export function setupMessageActions() {
 	updateScrollButton();
 }
 
+let privateBanner = null;
+
+function ensurePrivateBanner() {
+	if (privateBanner && document.body.contains(privateBanner)) return privateBanner;
+	const main = document.querySelector('.main');
+	const chatArea = $id('chat-area');
+	if (!main || !chatArea) return null;
+	privateBanner = document.createElement('div');
+	privateBanner.className = 'private-banner';
+	privateBanner.id = 'private-banner';
+	privateBanner.innerHTML = `<span class="private-banner-text"></span><button type="button" class="private-banner-back" id="private-banner-back"></button>`;
+	main.insertBefore(privateBanner, chatArea);
+	privateBanner.querySelector('#private-banner-back').addEventListener('click', () => {
+		const rd = roomsData[activeRoomIndex];
+		if (rd) togglePrivateChat(rd.privateChatTargetId, rd.privateChatTargetName);
+	});
+	return privateBanner;
+}
+
+function renderPrivateBanner(rd) {
+	const bar = ensurePrivateBanner();
+	if (!bar) return;
+	const active = !!(rd && rd.privateChatTargetId);
+	bar.hidden = !active;
+	if (!active) return;
+	const name = rd.privateChatTargetName || t('ui.anonymous', '匿名用户');
+	bar.querySelector('.private-banner-text').textContent = t('ui.private_banner', '与 {name} 的私聊，房间其他人看不到').replace('{name}', name);
+	bar.querySelector('#private-banner-back').textContent = t('ui.private_back', '返回房间');
+}
+
 // Update the style of the chat input area
 // 更新聊天输入区域的样式
 export function updateChatInputStyle() {
@@ -706,7 +772,8 @@ export function updateChatInputStyle() {
 		placeholder.textContent = t('ui.message', 'Message')
 	}
 	const html = inputMessageInput.innerHTML.replace(/<br\s*\/?>(\s*)?/gi, '').replace(/&nbsp;/g, '').replace(/\u200B/g, '').trim();
-	placeholder.style.opacity = (html === '') ? '1' : '0'
+	placeholder.style.opacity = (html === '') ? '1' : '0';
+	renderPrivateBanner(rd);
 }
 
 // Setup image preview functionality

@@ -45,6 +45,10 @@ export function getNewRoomData() {
 		myUserName: '',
 		chat: null,
 		messages: [],
+		// 私聊单独存：{ 对方昵称小写: { name, messages } }，不跟房间消息混在一起
+		// Private threads kept apart from the room timeline, keyed by peer name
+		privates: {},
+		privateUnread: {},
 		prevUserList: [],
 		knownUserIds: new Set(),
 		unreadCount: 0,
@@ -52,6 +56,27 @@ export function getNewRoomData() {
 		privateChatTargetId: null,
 		privateChatTargetName: null
 	}
+}
+
+// 取/建一个私聊会话（按对方昵称归档，重连换了 clientId 也能接上）
+// Get or create a private thread, keyed by name so it survives reconnects
+export function privateThread(rd, peerName) {
+	if (!rd || !peerName) return null;
+	const key = String(peerName).trim().toLowerCase();
+	if (!key) return null;
+	if (!rd.privates) rd.privates = {};
+	if (!rd.privates[key]) rd.privates[key] = { name: String(peerName).trim(), messages: [] };
+	return rd.privates[key];
+}
+
+// 当前正在看的消息列表：私聊模式看私聊，否则看房间
+// The list currently on screen: the private thread when open, else the room
+export function currentThread(rd) {
+	if (rd && rd.privateChatTargetId && rd.privateChatTargetName) {
+		const thread = privateThread(rd, rd.privateChatTargetName);
+		if (thread) return thread;
+	}
+	return { messages: rd ? rd.messages : [] };
 }
 
 // Switch to another room by index
@@ -63,6 +88,7 @@ export function switchRoom(index) {
 	const rd = roomsData[index];
 	if (typeof rd.unreadCount === 'number') rd.unreadCount = 0;
 	if (typeof rd.mentionedCount === 'number') rd.mentionedCount = 0;
+	if (rd.privateUnread) rd.privateUnread = {};
 	const sidebarUsername = document.getElementById('sidebar-username');
 	if (sidebarUsername) sidebarUsername.textContent = rd.myUserName;
 	setSidebarAvatar(rd.myUserName);
@@ -119,6 +145,14 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	const saved = loadRoom(roomName, userName) || loadLatestRoom(roomName);
 	if (saved && Array.isArray(saved.messages) && saved.messages.length) {
 		newRd.messages = saved.messages.slice();
+	}
+	if (saved && saved.privates && typeof saved.privates === 'object') {
+		// 只恢复结构合法的私聊线程
+		Object.keys(saved.privates).forEach((key) => {
+			const thread = saved.privates[key];
+			if (!thread || !Array.isArray(thread.messages) || !thread.messages.length) return;
+			newRd.privates[key] = { name: thread.name || key, messages: thread.messages.slice() };
+		});
 	}
 	roomsData.push(newRd);
 	const idx = roomsData.length - 1;
@@ -236,10 +270,13 @@ export function handleClientLeft(idx, clientId) {
 	const rd = roomsData[idx];
 	if (!rd) return;
 	if (rd.privateChatTargetId === clientId) {
+		// 对方离开了：退回房间视图，私聊记录仍留在本机
+		// Peer left: go back to the room view, the thread stays on this device
 		rd.privateChatTargetId = null;
 		rd.privateChatTargetName = null;
 		if (activeRoomIndex === idx) {
-			updateChatInputStyle()
+			renderChatArea();
+			updateChatInputStyle();
 		}
 	}
 	window.dispatchEvent(new CustomEvent('nodecrypt:webrtc-peer-left', {
@@ -386,8 +423,10 @@ export function handleClientMessage(idx, msg) {
 		(name) => String(name).toLowerCase() === String(newRd.myUserName).toLowerCase()
 	);
 
-	// Add message to messages array for chat history
-	roomsData[idx].messages.push({
+	// 私聊消息写进独立的私聊线程，绝不混到房间时间线里
+	// Private messages go into their own thread, never the room timeline
+	const isPrivate = msgType.includes('_private');
+	const entry = {
 		type: 'other',
 		text: msg.data,
 		userName: realUserName,
@@ -397,12 +436,21 @@ export function handleClientMessage(idx, msg) {
 		mid: msg.mid || null,
 		quote: msg.quote || null,
 		mention: mentionedMe
-	});
-
+	};
+	if (isPrivate) {
+		const thread = privateThread(newRd, realUserName || t('ui.anonymous', '匿名用户'));
+		if (thread) thread.messages.push(entry);
+	} else {
+		roomsData[idx].messages.push(entry);
+	}
 	scheduleSave(newRd);
 
-	// Only add message to chat display if it's for the active room
-	if (activeRoomIndex === idx) {
+	const viewingThis = activeRoomIndex === idx && (!isPrivate || (
+		newRd.privateChatTargetName && String(newRd.privateChatTargetName).toLowerCase() === String(realUserName || '').toLowerCase()
+	));
+
+	// Only add message to chat display if it's the one on screen
+	if (activeRoomIndex === idx && viewingThis) {
 		if (window.addOtherMsg) {
 			window.addOtherMsg(msg.data, realUserName, realUserName, false, msgType, null, {
 				mid: msg.mid || null,
@@ -410,10 +458,16 @@ export function handleClientMessage(idx, msg) {
 				mention: mentionedMe
 			});
 		}
-	} else {
+	} else if (activeRoomIndex !== idx) {
 		roomsData[idx].unreadCount = (roomsData[idx].unreadCount || 0) + 1;
 		if (mentionedMe) roomsData[idx].mentionedCount = (roomsData[idx].mentionedCount || 0) + 1;
 		renderRooms(activeRoomIndex);
+	} else if (isPrivate) {
+		// 在房间里收到了私聊：给这个成员挂个未读点
+		const key = String(realUserName || '').toLowerCase();
+		if (!newRd.privateUnread) newRd.privateUnread = {};
+		newRd.privateUnread[key] = (newRd.privateUnread[key] || 0) + 1;
+		renderUserList(false);
 	}
 	if (mentionedMe && activeRoomIndex !== idx) {
 		renderRooms(activeRoomIndex);
@@ -432,10 +486,16 @@ export function togglePrivateChat(targetId, targetName) {
 	if (!rd) return;
 	if (rd.privateChatTargetId === targetId) {
 		rd.privateChatTargetId = null;
-		rd.privateChatTargetName = null
+		rd.privateChatTargetName = null;
+		renderChatArea();
 	} else {
 		rd.privateChatTargetId = targetId;
-		rd.privateChatTargetName = targetName
+		rd.privateChatTargetName = targetName;
+		// 打开私聊时建好线程，并清掉未读
+		privateThread(rd, targetName);
+		const key = String(targetName || '').trim().toLowerCase();
+		if (rd.privateUnread) delete rd.privateUnread[key];
+		renderChatArea();
 	}
 	renderUserList();
 	updateChatInputStyle()

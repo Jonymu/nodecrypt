@@ -14,6 +14,8 @@ import { previewCardElement } from './util.linkPreview.js';
 
 let viewerEl = null;
 let currentKey = '';
+let currentTab = 'room';
+let currentRecord = null;
 let onEnterCb = null;
 let onDeleteCb = null;
 
@@ -93,10 +95,19 @@ function messageNode(msg) {
 	return wrap;
 }
 
-function bodyHtml(record) {
-	const msgs = Array.isArray(record.messages) ? record.messages : [];
+function threadMessages(record, tab) {
+	if (tab === 'room') return Array.isArray(record.messages) ? record.messages : [];
+	const thread = record.privates && record.privates[tab];
+	return thread && Array.isArray(thread.messages) ? thread.messages : [];
+}
+
+function bodyHtml(record, tab) {
+	const msgs = threadMessages(record, tab);
 	if (!msgs.length) {
-		return `<div class="hv-empty">${t('ui.history_viewer_empty', '这条记录还没有消息')}</div>`;
+		const empty = tab === 'room'
+			? t('ui.history_viewer_empty', '这条记录还没有消息')
+			: t('ui.history_viewer_private_empty', '还没有私聊消息');
+		return `<div class="hv-empty">${empty}</div>`;
 	}
 	const holder = document.createElement('div');
 	let lastDay = '';
@@ -130,6 +141,7 @@ function ensureViewer() {
 				<button type="button" class="hv-close" id="hv-close" aria-label="close">&times;</button>
 			</header>
 			<div class="hv-banner" id="hv-banner"></div>
+			<div class="hv-tabs" id="hv-tabs"></div>
 			<div class="hv-body" id="hv-body"></div>
 			<footer class="hv-foot">
 				<button type="button" class="hv-btn hv-btn-danger" id="hv-del"></button>
@@ -159,26 +171,78 @@ function ensureViewer() {
 	return viewerEl;
 }
 
+// 房间消息和每个私聊线程各一个标签，不混在一起看
+// One tab for the room timeline and one per private thread
+function renderTabs() {
+	const el = ensureViewer();
+	const bar = el.querySelector('#hv-tabs');
+	const rec = currentRecord;
+	if (!bar || !rec) return;
+	const tabs = [{ key: 'room', label: t('ui.history_room_tab', '房间') }];
+	const privates = rec.privates && typeof rec.privates === 'object' ? rec.privates : {};
+	Object.keys(privates).forEach((key) => {
+		const thread = privates[key];
+		if (!thread || !Array.isArray(thread.messages) || !thread.messages.length) return;
+		tabs.push({ key, label: '@' + (thread.name || key) });
+	});
+	bar.innerHTML = '';
+	bar.hidden = tabs.length <= 1;
+	tabs.forEach((tab) => {
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'hv-tab' + (tab.key === currentTab ? ' active' : '');
+		btn.textContent = tab.label;
+		btn.addEventListener('click', () => {
+			currentTab = tab.key;
+			renderTabs();
+			renderBody();
+		});
+		bar.appendChild(btn);
+	});
+}
+
+function renderBody() {
+	const el = ensureViewer();
+	const rec = currentRecord;
+	if (!el || !rec) return;
+	const msgs = threadMessages(rec, currentTab);
+	const el2 = el.querySelector('#hv-sub');
+	if (el2) {
+		let label;
+		if (currentTab === 'room') {
+			label = `${rec.userName || ''} · ${msgs.length} ${t('ui.messages_unit', '条')}`;
+		} else {
+			const peer = (rec.privates[currentTab] || {}).name || currentTab;
+			label = `${rec.userName || ''} · ` + t('ui.history_private_line', '与 {name} 的私聊 · {count} 条')
+				.replace('{name}', peer)
+				.replace('{count}', msgs.length);
+		}
+		el2.textContent = `${label} · ${dayLabel(rec.updatedAt)} ${timeLabel(rec.updatedAt)}`;
+	}
+	const body = el.querySelector('#hv-body');
+	body.innerHTML = bodyHtml(rec, currentTab);
+	body.scrollTop = body.scrollHeight;
+}
+
 export function openHistoryViewer(recordKey, options = {}) {
 	if (!recordKey) return;
 	const rec = loadRecord(recordKey);
 	if (!rec) return;
 	currentKey = recordKey;
+	currentRecord = rec;
+	currentTab = 'room';
 	onEnterCb = options.onEnter || null;
 	onDeleteCb = options.onDelete || null;
 
 	const el = ensureViewer();
-	const count = Array.isArray(rec.messages) ? rec.messages.length : 0;
 	el.querySelector('#hv-title').textContent = '#' + (rec.name || '');
-	el.querySelector('#hv-sub').textContent = `${rec.userName || ''} · ${dayLabel(rec.updatedAt)} ${timeLabel(rec.updatedAt)} · ${count} ${t('ui.messages_unit', '条')}`;
 	el.querySelector('#hv-banner').textContent = t('ui.history_viewer_note', '这是保存在本机的记录，查看时不会连接房间');
-	el.querySelector('#hv-body').innerHTML = bodyHtml(rec);
 	el.querySelector('#hv-note').textContent = t('ui.history_viewer_local', '仅本机可见');
 	el.querySelector('#hv-enter').textContent = t('ui.history_viewer_enter', '进入房间');
 	el.querySelector('#hv-del').textContent = t('ui.history_viewer_delete', '删除记录');
 	el.classList.remove('hv-hidden');
-	const body = el.querySelector('#hv-body');
-	body.scrollTop = body.scrollHeight;
+	renderTabs();
+	renderBody();
 }
 
 export function closeHistoryViewer() {

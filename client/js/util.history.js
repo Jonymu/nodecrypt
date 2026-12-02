@@ -161,6 +161,29 @@ function compactMessage(msg) {
 	return out;
 }
 
+// 私聊线程单独压缩保存，名字做 key，房间重进后还能对上
+// Private threads are stored separately, keyed by peer name
+function buildPrivates(rd) {
+	const out = {};
+	const src = rd && rd.privates && typeof rd.privates === 'object' ? rd.privates : {};
+	Object.keys(src).forEach((key) => {
+		const thread = src[key];
+		if (!thread || !Array.isArray(thread.messages) || !thread.messages.length) return;
+		const messages = [];
+		let chars = 0;
+		for (let i = thread.messages.length - 1; i >= 0 && messages.length < MAX_MESSAGES; i--) {
+			const compacted = compactMessage(thread.messages[i]);
+			if (!compacted) continue;
+			const size = JSON.stringify(compacted).length + 1;
+			if (chars + size > MAX_ROOM_CHARS / 2) break;
+			messages.unshift(compacted);
+			chars += size;
+		}
+		if (messages.length) out[key] = { name: thread.name || key, messages };
+	});
+	return out;
+}
+
 function buildRecord(rd) {
 	const messages = [];
 	let chars = 0;
@@ -178,7 +201,8 @@ function buildRecord(rd) {
 		password: rd.password || '',
 		userName: rd.myUserName || '',
 		updatedAt: Date.now(),
-		messages
+		messages,
+		privates: buildPrivates(rd)
 	};
 }
 
