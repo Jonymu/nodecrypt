@@ -875,9 +875,14 @@ async function subscribePending() {
 			});
 		});
 		if (entries.length === 0) return;
-		// 先占位，防止并发/重复触发重复订阅（每订阅一次都会多出一组 m-line）
+		// 先占位防重复订阅；失败了要撤销，否则这个人的画面永远不再重试
 		entries.forEach((entry) => state.subscribedTo.add(entry.clientId));
-		await state.sfu.subscribe(entries);
+		try {
+			await state.sfu.subscribe(entries);
+		} catch (error) {
+			entries.forEach((entry) => state.subscribedTo.delete(entry.clientId));
+			throw error;
+		}
 		maybeStartTimer();
 	} catch (error) {
 		console.warn('[sfu] subscribe failed', error);
@@ -902,7 +907,10 @@ function handleSfuTrack(event) {
 	if (!clientId || clientId === myId()) return;
 	const pub = state.publications.get(clientId);
 	const epoch = pub ? pub.epoch : state.sfuEpoch;
-	const trackName = event.trackName || 'camera';
+	// 轨道名以实际收到的 track.kind 为准：SFU 返回的 trackName 与 mid 的顺序
+	// 不一定可靠，按错的名字取密钥会导致解密全部失败（表现为 framesDecoded 一直是 0）
+	const kindName = event.track && event.track.kind === 'audio' ? 'microphone' : 'camera';
+	const trackName = kindName;
 	const ctx = state.sfuCtx.get(ctxKey(clientId, trackName, epoch));
 
 	// 找到这条 track 对应的 receiver：必须在 ontrack 里同步挂解密
