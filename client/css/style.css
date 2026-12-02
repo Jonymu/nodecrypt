@@ -3519,3 +3519,42 @@ h2{
 	border-color: #30a8f7;
 	color: #fff;
 }
+
+/* ------------------------------------------------------------------ */
+/* 轻提示 / Toast                                                       */
+/* ------------------------------------------------------------------ */
+
+.toast-host {
+	position: fixed;
+	left: 0;
+	right: 0;
+	top: calc(14px + env(safe-area-inset-top, 0px));
+	z-index: 9800;
+	display: flex;
+	justify-content: center;
+	pointer-events: none;
+}
+
+.toast {
+	max-width: min(90vw, 420px);
+	padding: 10px 16px;
+	border-radius: 12px;
+	background: rgba(31, 41, 55, 0.94);
+	color: #fff;
+	font-size: 13.5px;
+	line-height: 1.45;
+	box-shadow: 0 12px 30px rgba(15, 23, 42, 0.25);
+	opacity: 0;
+	transform: translateY(-8px);
+	transition: opacity 0.2s ease, transform 0.2s ease;
+	text-align: center;
+}
+
+.toast.show {
+	opacity: 1;
+	transform: translateY(0);
+}
+
+.toast-error {
+	background: rgba(197, 48, 48, 0.95);
+}

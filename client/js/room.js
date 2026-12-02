@@ -31,6 +31,7 @@ import {
 	scheduleSave,
 	flush as flushHistory
 } from './util.history.js';
+import { showToast } from './util.toast.js';
 let roomsData = [];
 let activeRoomIndex = -1;
 
@@ -201,6 +202,104 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	roomsData[idx].chat = chatInst
 }
 
+// 同一个房间里昵称必须唯一：后进来的人让位，免得两个人互相叫错
+// Nicknames must be unique inside a room; the newcomer steps aside
+function nameOf(user) {
+	return String((user && (user.userName || user.username || user.name)) || '').trim().toLowerCase();
+}
+
+function findNameClash(rd) {
+	const mine = String(rd.myUserName || '').trim().toLowerCase();
+	if (!mine) return null;
+	return (rd.userList || []).find((user) => nameOf(user) === mine) || null;
+}
+
+function leaveForNameClash(idx) {
+	const rd = roomsData[idx];
+	if (!rd || rd.leavingClash) return;
+	rd.leavingClash = true;
+	showToast(t('ui.name_taken', '这个昵称已经被占用了，换一个吧'));
+	try {
+		if (rd.chat && typeof rd.chat.destruct === 'function') rd.chat.destruct();
+		else if (rd.chat && typeof rd.chat.disconnect === 'function') rd.chat.disconnect();
+	} catch (error) { /* ignore */ }
+	rd.chat = null;
+	scheduleSave(rd);
+	flushHistory();
+	roomsData.splice(idx, 1);
+	if (roomsData.length) {
+		switchRoom(0);
+		return;
+	}
+	// 没有别的房间了：回到登录页，并把登录按钮恢复成可点
+	const chatContainer = $id('chat-container');
+	const loginContainer = $id('login-container');
+	if (chatContainer) chatContainer.style.display = 'none';
+	if (loginContainer) loginContainer.style.display = '';
+	document.body.classList.add('login-page');
+	const loginBtn = document.querySelector('#login-form .login-btn');
+	if (loginBtn) {
+		loginBtn.disabled = false;
+		loginBtn.innerText = t('ui.enter', '确定');
+	}
+	const userInput = $id('userName');
+	if (userInput) {
+		userInput.value = '';
+		userInput.focus();
+	}
+}
+
+// 重名时两边各发一个随机数，谁的大谁走：双方算出来的结果一定一致
+// On a clash both sides exchange a nonce; the larger one leaves, and both agree
+function clashNonceOf(rd) {
+	if (!rd.clashNonce) rd.clashNonce = Math.random().toString(36).slice(2, 10);
+	return rd.clashNonce;
+}
+
+function checkNameClash(idx) {
+	const rd = roomsData[idx];
+	if (!rd || rd.leavingClash) return;
+	const clash = findNameClash(rd);
+	if (!clash) {
+		if (rd.clashTimer) {
+			clearTimeout(rd.clashTimer);
+			rd.clashTimer = null;
+		}
+		rd.clashNonce = null;
+		rd.peerClashNonce = null;
+		rd.clashSent = false;
+		return;
+	}
+	// 第一份成员列表里就有同名：那自己是后进来的那个，直接让位
+	// A clash inside the very first member list means we are the newcomer
+	if (!rd.firstListDone) {
+		leaveForNameClash(idx);
+		return;
+	}
+	const nonce = clashNonceOf(rd);
+	if (!rd.clashSent) {
+		rd.clashSent = true;
+		try {
+			if (rd.chat) rd.chat.sendDirectMessage(clash.clientId, 'name-clash', { nonce });
+		} catch (error) { /* ignore */ }
+	}
+	if (rd.peerClashNonce) {
+		if (String(nonce) > String(rd.peerClashNonce)) leaveForNameClash(idx);
+		return;
+	}
+	if (rd.clashTimer) return;
+	// 对方没回应（旧版本客户端）：等一会儿再用 clientId 兜底
+	rd.clashTimer = setTimeout(() => {
+		rd.clashTimer = null;
+		const current = roomsData[idx];
+		const still = current && findNameClash(current);
+		if (!still || current.peerClashNonce) return;
+		if (current.myId && still.clientId && String(current.myId) > String(still.clientId)) {
+			leaveForNameClash(idx);
+		}
+	}, 2500);
+}
+
 // Handle the client list update
 // 处理客户端列表更新
 export function handleClientList(idx, list, selfId) {
@@ -221,6 +320,11 @@ export function handleClientList(idx, list, selfId) {
 	// 服务器会在成员名单里带上自己的 clientId；老版本服务器没有，就保留已知值
 	// The server includes our own clientId with the member list; keep the known value on older servers
 	rd.myId = selfId || rd.myId || null;
+	// 先按“这是不是第一份列表”判断重名，再标记已经收到过列表
+	// Decide on the clash while we still know it is the first list
+	checkNameClash(idx);
+	if (rd.leavingClash) return;
+	rd.firstListDone = true;
 	if (activeRoomIndex === idx) {
 		renderUserList(false);
 		renderMainHeader()
@@ -250,6 +354,8 @@ export function handleClientSecured(idx, user) {
 		renderUserList(false);
 		renderMainHeader()
 	}
+	checkNameClash(idx);
+	if (rd.leavingClash) return;
 	if (!rd.isInitialized) {
 		return
 	}
@@ -333,7 +439,10 @@ export function handleClientMessage(idx, msg) {
 
 	// 头像更新：对方换了头像，记在本机并刷新成员列表
 	if (msg.type === 'avatar') {
-		const sender = msg.userName || (newRd.userMap[msg.clientId] && newRd.userMap[msg.clientId].userName);
+		// 成员表里存的是 username 字段，三种写法都兜一下
+		// The member list uses the `username` field; accept all three spellings
+		const info = newRd.userMap[msg.clientId] || {};
+		const sender = msg.userName || msg.username || info.userName || info.username || info.name;
 		if (newRd.userMap[msg.clientId]) {
 			newRd.userMap[msg.clientId].avatar = msg.data;
 		}
@@ -341,6 +450,15 @@ export function handleClientMessage(idx, msg) {
 		if (activeRoomIndex === idx) {
 			renderUserList(false);
 			renderChatArea();
+		}
+		return;
+	}
+
+	// 重名协商：对方发来的随机数
+	if (msg.type === 'name-clash') {
+		if (msg.data && typeof msg.data.nonce === 'string') {
+			newRd.peerClashNonce = msg.data.nonce;
+			checkNameClash(idx);
 		}
 		return;
 	}

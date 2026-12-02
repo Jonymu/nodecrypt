@@ -40,6 +40,7 @@ import {
 	openPublicPanel,
 	openPublishDialog
 } from './util.directory.js';
+import { showToast } from './util.toast.js';
 
 // Utility functions for security and error handling
 // 安全和错误处理工具函数
@@ -440,7 +441,10 @@ export function loginFormHandler(modal) {
 			btn = document.querySelector('#login-form .login-btn');
 			roomInput = document.getElementById('roomName')
 		}
-		const exists = roomsData.some(rd => rd.roomName && rd.roomName.toLowerCase() === roomName.toLowerCase());
+		// 房间名不区分大小写、忽略首尾空格，同一个名字不能开两个房间
+		// Room names are unique per browser, case and surrounding spaces ignored
+		const wanted = String(roomName || '').trim().toLowerCase();
+		const exists = !!wanted && roomsData.some(rd => String(rd.roomName || '').trim().toLowerCase() === wanted);
 		if (roomInput) {
 			roomInput.style.border = '';
 			roomInput.style.background = '';
@@ -461,7 +465,9 @@ export function loginFormHandler(modal) {
 				roomInput.parentNode.appendChild(warnTip);
 				roomInput._warnTip = warnTip;
 				roomInput.focus()
-			}			if (btn) {
+			}
+			showToast(t('ui.node_exists', '房间已存在，换一个名字'));
+			if (btn) {
 				btn.disabled = false;
 				btn.innerText = t('ui.enter', 'ENTER')
 			}
@@ -814,7 +820,14 @@ function renderHistoryPanel() {
 	const body = panel.querySelector('#history-panel-body');
 	body.innerHTML = '';
 
-	const rooms = listRooms();
+	const all = listRooms();
+	const seenRooms = new Set();
+	const rooms = all.filter((room) => {
+		const key = String(room.name || room.key || '').trim().toLowerCase();
+		if (!key || seenRooms.has(key)) return false;
+		seenRooms.add(key);
+		return true;
+	});
 	if (!rooms.length) {
 		clearBtn.parentNode.style.display = 'none';
 		const empty = document.createElement('div');
