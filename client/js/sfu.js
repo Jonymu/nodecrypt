@@ -214,17 +214,30 @@ export class SfuConnection {
 			});
 			await pc.setRemoteDescription(offer);
 			// Cloudflare 在响应里不给 remote track 的 mid（返回空串），只能在应用 SDP 之后
-			// 按顺序把“还没归属的 recvonly transceiver”和本次请求的条目对应起来。
+			// 把“还没归属的 recvonly transceiver”和本次请求的条目对应起来。
+			//
+			// 不能按下标对：SDP 里 m-line 的先后顺序由 SFU 决定（音频还是视频先、跨发布者
+			// 怎么穿插），和我们的请求顺序无关。对错了人就会拿错的密钥去解密，表现为
+			// 远端 framesDecoded 一直是 0。所以优先按“远端轨道类型”认领。
+			const singlePublisher = wanted.every((w) => w.sessionId === wanted[0].sessionId);
 			const unassigned = pc.getTransceivers().filter((t) => t.mid
 				&& !this.midToPublication.has(t.mid)
 				&& (t.direction === 'recvonly' || t.currentDirection === 'recvonly'));
-			unassigned.forEach((transceiver, index) => {
-				const w = wanted[index];
-				if (!w) return;
+			const claimed = new Set();
+			unassigned.forEach((transceiver) => {
+				let match = null;
+				if (singlePublisher) {
+					const remote = transceiver.receiver && transceiver.receiver.track;
+					const kind = remote && remote.kind === 'audio' ? 'microphone' : 'camera';
+					match = wanted.find((w) => w.trackName === kind && !claimed.has(w)) || null;
+				}
+				if (!match) match = wanted.find((w) => !claimed.has(w)) || null;
+				if (!match) return;
+				claimed.add(match);
 				this.midToPublication.set(transceiver.mid, {
-					clientId: w.clientId || null,
-					trackName: w.trackName || null,
-					sessionId: w.sessionId || null
+					clientId: match.clientId || null,
+					trackName: match.trackName || null,
+					sessionId: match.sessionId || null
 				});
 			});
 			await pc.setLocalDescription(await pc.createAnswer());

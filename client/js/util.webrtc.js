@@ -67,7 +67,13 @@ const state = {
 	publications: new Map(), // clientId -> { clientId, name, sfuSessionId, tracks:[], epoch }
 	subscribedTo: new Set(), // 已订阅的 clientId
 	subscribing: false,      // 订阅进行中（防重复订阅）
+	subscribeTimer: null,    // 订阅重试定时器
+	subscribeFailures: 0,    // 连续订阅失败次数（成功即清零）
+	subscribeAt: new Map(),  // clientId -> 最近一次订阅成功时间
+	sfuWatchTimer: null,     // 卡流检测定时器
+	sfuStalling: false,      // 卡流检测进行中
 	sfuCtx: new Map(),       // ctxKey -> ctx | Promise<ctx>
+	sfuDecrypt: new Set(),   // 已挂解密流的 mid（同一 mid 重复挂会被浏览器拒绝）
 	sfuPeers: new Map(),     // clientId -> 是否支持 SFrame/SFU
 	remoteStreams: new Map(),// clientId -> MediaStream（SFU 下音视频分开到达，需要合并）
 	roomSecret: null
@@ -765,7 +771,12 @@ async function beginSfu() {
 	state.subscribedTo.clear();
 	state.publications.clear();
 	state.sfuCtx.clear();
+	state.sfuDecrypt.clear();
 	state.remoteStreams.clear();
+	state.subscribeFailures = 0;
+	state.subscribeAt.clear();
+	if (state.subscribeTimer) { clearTimeout(state.subscribeTimer); state.subscribeTimer = null; }
+	stopSfuWatch();
 
 	// 断开点对点直连（保留参与者、画面元素和计时器）
 	Array.from(state.participants.keys()).forEach((cid) => {
@@ -806,6 +817,7 @@ async function beginSfu() {
 		state.sfuSessionId = conn.sessionId;
 		announcePublication();
 		subscribePending();
+		startSfuWatch();
 		setStatusText(t('call.sfu_active', '服务器中转（端到端加密）'));
 	} catch (error) {
 		console.warn('[sfu] begin failed', error);
@@ -862,32 +874,127 @@ function onSfuPublication(clientId, name, data) {
 	updateHeader();
 }
 
+// 订阅失败重试：SFU 偶尔对刚协商过的 session 回一个没有 offer 的 200，
+// 隔一会儿再试就能拿到。这里做有上限的退避重试，避免一个人订阅失败就永久黑屏。
+const SUBSCRIBE_MAX_RETRIES = 5;
+
+function scheduleSubscribeRetry() {
+	if (state.subscribeTimer) return;
+	if (!inCall() || state.transport !== 'sfu') return;
+	state.subscribeFailures = (state.subscribeFailures || 0) + 1;
+	if (state.subscribeFailures > SUBSCRIBE_MAX_RETRIES) return;
+	const waitMs = Math.min(300 * state.subscribeFailures, 2000);
+	state.subscribeTimer = setTimeout(() => {
+		state.subscribeTimer = null;
+		subscribePending();
+	}, waitMs);
+}
+
+// 下一批要订阅的轨道：一次只取一个人的，保证一批里只有一个发布者
+function nextSubscription(attempted) {
+	for (const [clientId, pub] of state.publications) {
+		if (state.subscribedTo.has(clientId) || attempted.has(clientId)) continue;
+		if (!pub.sfuSessionId) continue;
+		const entries = (Array.isArray(pub.tracks) ? pub.tracks : [])
+			.filter(Boolean)
+			.map((trackName) => ({ clientId, sessionId: pub.sfuSessionId, trackName }));
+		if (entries.length > 0) return { clientId, entries };
+	}
+	return null;
+}
+
 async function subscribePending() {
 	if (!state.sfu || !state.sfu.sessionId || state.transport !== 'sfu' || !inCall()) return;
 	if (state.subscribing) return;          // 同一时刻只跑一轮，避免重复订阅
 	state.subscribing = true;
+	const attempted = new Set();
 	try {
-		const entries = [];
-		state.publications.forEach((pub) => {
-			if (state.subscribedTo.has(pub.clientId)) return;
-			pub.tracks.forEach((trackName) => {
-				entries.push({ clientId: pub.clientId, sessionId: pub.sfuSessionId, trackName });
-			});
-		});
-		if (entries.length === 0) return;
-		// 先占位防重复订阅；失败了要撤销，否则这个人的画面永远不再重试
-		entries.forEach((entry) => state.subscribedTo.add(entry.clientId));
-		try {
-			await state.sfu.subscribe(entries);
-		} catch (error) {
-			entries.forEach((entry) => state.subscribedTo.delete(entry.clientId));
-			throw error;
+		// 一次只订一个发布者。跨发布者合并成一批时，SFU 返回的 SDP m-line 顺序和我们的
+		// 请求顺序对不上，按下标认人会把画面认成别人 -> 取错密钥 -> 远端永远解不出帧。
+		// 串行订阅每人多一次协商往返（几百毫秒），换来轨道归属确定。
+		for (;;) {
+			if (state.transport !== 'sfu' || !state.sfu || !inCall()) break;
+			const next = nextSubscription(attempted);
+			if (!next) break;
+			attempted.add(next.clientId);
+			// 先占位防重复订阅；失败了要撤销，否则这个人的画面永远不再重试
+			next.entries.forEach((entry) => state.subscribedTo.add(entry.clientId));
+			try {
+				await state.sfu.subscribe(next.entries);
+				state.subscribeFailures = 0;
+				state.subscribeAt.set(next.clientId, Date.now());
+			} catch (error) {
+				next.entries.forEach((entry) => state.subscribedTo.delete(entry.clientId));
+				// 一个人失败不影响其他人，继续订下一个
+				console.warn('[sfu] subscribe failed', next.clientId, error && error.message, error && error.detail);
+				scheduleSubscribeRetry();
+			}
+			// 相隔太近的两次协商，SFU 有时会给出空应答（见 scheduleSubscribeRetry），
+			// 稍微让一下，代价只有 100 多毫秒
+			await new Promise((resolve) => setTimeout(resolve, 120));
 		}
 		maybeStartTimer();
-	} catch (error) {
-		console.warn('[sfu] subscribe failed', error);
 	} finally {
 		state.subscribing = false;
+	}
+}
+
+// 远端画面卡住时自救：SFU 订阅成功、密文也在来，但解码器一帧都没出（framesDecoded 一直是 0），
+// 说明这一路转发出问题了。重订一次就能恢复，所以这里盯着那些“有字节没画面”的轨道，
+// 超过 SFU_STALL_MS 还不出画面就整通退回点对点，保证每个人都能看到。
+const SFU_STALL_MS = 5000;
+
+function clientIdForTrackId(trackId) {
+	let found = null;
+	state.remoteStreams.forEach((stream, clientId) => {
+		if (found) return;
+		if (stream.getTracks().some((track) => track.id === trackId)) found = clientId;
+	});
+	return found;
+}
+
+async function watchSfuTracks() {
+	if (state.transport !== 'sfu' || !state.sfu || !state.sfu.pc || !inCall()) return;
+	if (state.sfuStalling) return;
+	state.sfuStalling = true;
+	try {
+		const stats = await state.sfu.pc.getStats();
+		const now = Date.now();
+		const stuck = [];
+		stats.forEach((item) => {
+			if (item.type !== 'inbound-rtp' || item.kind !== 'video') return;
+			if (!item.trackIdentifier || item.mid === undefined || item.mid === null) return;
+			if ((item.framesDecoded || 0) > 0) return;              // 已经在出画面
+			if ((item.bytesReceived || 0) < 4000) return;           // 还没开始收，正常
+			stuck.push({ mid: item.mid, trackId: item.trackIdentifier });
+		});
+		for (const entry of stuck) {
+			const clientId = clientIdForTrackId(entry.trackId);
+			if (!clientId) continue;
+			const since = state.subscribeAt.get(clientId) || 0;
+			if (now - since < SFU_STALL_MS) continue;               // 刚订上，再等等
+			// 重订这一对 track 时 Cloudflare 会回 offer:null（认为不需要再协商），
+			// 救不回来。所以判定卡死后整通退回点对点：宁可上行多一路，也不要一直黑屏。
+			console.warn('[sfu] 远端画面卡住，退回点对点', clientId);
+			fallbackToMesh('remote_video_stalled');
+			return;
+		}
+	} catch (error) {
+		console.warn('[sfu] watchdog failed', error);
+	} finally {
+		state.sfuStalling = false;
+	}
+}
+
+function startSfuWatch() {
+	if (state.sfuWatchTimer) return;
+	state.sfuWatchTimer = setInterval(() => { watchSfuTracks(); }, 2500);
+}
+
+function stopSfuWatch() {
+	if (state.sfuWatchTimer) {
+		clearInterval(state.sfuWatchTimer);
+		state.sfuWatchTimer = null;
 	}
 }
 
@@ -914,7 +1021,7 @@ function handleSfuTrack(event) {
 	const ctx = state.sfuCtx.get(ctxKey(clientId, trackName, epoch));
 
 	// 找到这条 track 对应的 receiver：必须在 ontrack 里同步挂解密
-	if (state.sfu && state.sfu.pc && event.mid) {
+	if (state.sfu && state.sfu.pc && event.mid && !state.sfuDecrypt.has(event.mid)) {
 		const transceiver = state.sfu.pc.getTransceivers().find((item) => item.mid === event.mid);
 		const receiver = transceiver && transceiver.receiver;
 		if (receiver && ctx && ctx.key) {
@@ -922,6 +1029,9 @@ function handleSfuTrack(event) {
 				decryptReceiver(receiver, ctx, {
 					onKeyMissing: () => { if (pub) setTileState(clientId, t('call.tile_connecting', '连接中…')); }
 				});
+				// 后加的那批 m-line 会让浏览器对已有 transceiver 再触发一次 ontrack，
+				// 重复挂 createEncodedStreams 会抛错，这里记住已经挂过的
+				state.sfuDecrypt.add(event.mid);
 			} catch (error) {
 				console.warn('[sfu] attach decrypt failed', error);
 			}
@@ -955,7 +1065,12 @@ function teardownSfu() {
 	state.publications.clear();
 	state.subscribedTo.clear();
 	state.sfuCtx.clear();
+	state.sfuDecrypt.clear();
 	state.remoteStreams.clear();
+	state.subscribeFailures = 0;
+	state.subscribeAt.clear();
+	if (state.subscribeTimer) { clearTimeout(state.subscribeTimer); state.subscribeTimer = null; }
+	stopSfuWatch();
 	if (conn) conn.close().catch(() => {});
 }
 
