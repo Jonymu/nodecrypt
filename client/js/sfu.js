@@ -213,6 +213,20 @@ export class SfuConnection {
 				});
 			});
 			await pc.setRemoteDescription(offer);
+			// Cloudflare 在响应里不给 remote track 的 mid（返回空串），只能在应用 SDP 之后
+			// 按顺序把“还没归属的 recvonly transceiver”和本次请求的条目对应起来。
+			const unassigned = pc.getTransceivers().filter((t) => t.mid
+				&& !this.midToPublication.has(t.mid)
+				&& (t.direction === 'recvonly' || t.currentDirection === 'recvonly'));
+			unassigned.forEach((transceiver, index) => {
+				const w = wanted[index];
+				if (!w) return;
+				this.midToPublication.set(transceiver.mid, {
+					clientId: w.clientId || null,
+					trackName: w.trackName || null,
+					sessionId: w.sessionId || null
+				});
+			});
 			await pc.setLocalDescription(await pc.createAnswer());
 			await waitIceComplete(pc);
 			await this.request('PUT', `/session/${sessionId}/renegotiate`, {
