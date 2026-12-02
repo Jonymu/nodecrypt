@@ -199,10 +199,11 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 			addSystemMsg(t('system.secured', 'connection secured'), false, null, true)
 		},
 		onClientSecured: (user) => handleClientSecured(idx, user),
-		onClientList: (list, selfId) => handleClientList(idx, list, selfId),
+		onClientList: (list, selfId, pendingIds) => handleClientList(idx, list, selfId, pendingIds),
 		onClientLeft: (clientId) => handleClientLeft(idx, clientId),
 		onClientMessage: (msg) => handleClientMessage(idx, msg)
 	};
+	startPasswordGuard(idx);
 	const chatInst = new window.NodeCrypt(window.config, callbacks);
 	chatInst.setCredentials(userName, roomName, password, getCustomAvatar(userName));
 	chatInst.connect();
@@ -221,11 +222,11 @@ function findNameClash(rd) {
 	return (rd.userList || []).find((user) => nameOf(user) === mine) || null;
 }
 
-function leaveForNameClash(idx) {
+function leaveWithError(idx, message) {
 	const rd = roomsData[idx];
 	if (!rd || rd.leavingClash) return;
 	rd.leavingClash = true;
-	showToast(t('ui.name_taken', '这个昵称已经被占用了，换一个吧'));
+	showToast(message);
 	try {
 		if (rd.chat && typeof rd.chat.destruct === 'function') rd.chat.destruct();
 		else if (rd.chat && typeof rd.chat.disconnect === 'function') rd.chat.disconnect();
@@ -233,6 +234,10 @@ function leaveForNameClash(idx) {
 	rd.chat = null;
 	scheduleSave(rd);
 	flushHistory();
+	if (rd.guardTimer) {
+		clearTimeout(rd.guardTimer);
+		rd.guardTimer = null;
+	}
 	roomsData.splice(idx, 1);
 	if (roomsData.length) {
 		switchRoom(0);
@@ -261,6 +266,33 @@ function leaveForNameClash(idx) {
 function clashNonceOf(rd) {
 	if (!rd.clashNonce) rd.clashNonce = Math.random().toString(36).slice(2, 10);
 	return rd.clashNonce;
+}
+
+function leaveForNameClash(idx) {
+	leaveWithError(idx, t('ui.name_taken', '这个昵称已经被占用了，换一个吧'));
+}
+
+// 房间里有人，却一个都完成不了密钥交换 —— 说明房间密码和对方不一致
+// Someone is in the room but no handshake completes: the room password differs
+function startPasswordGuard(idx) {
+	const rd = roomsData[idx];
+	if (!rd) return;
+	if (rd.guardTimer) clearTimeout(rd.guardTimer);
+	rd.guardTimer = setTimeout(() => {
+		rd.guardTimer = null;
+		const current = roomsData[idx];
+		if (!current || current.leavingClash) return;
+		const pending = current.pendingIds || [];
+		const first = current.firstListPeers || new Set();
+		const paired = (current.userList || []).length;
+		if (!pending.length || paired > 0) return;
+		// 只有“进房时对方就已在房间里”的那个人才可能是密码不对的一方
+		// Only the side whose peers were there before joining concluded can be wrong
+		const allWereThereBefore = pending.every((id) => first.has(id));
+		if (allWereThereBefore) {
+			leaveWithError(idx, t('ui.wrong_password', '密码错误'));
+		}
+	}, 5000);
 }
 
 function checkNameClash(idx) {
@@ -309,9 +341,16 @@ function checkNameClash(idx) {
 
 // Handle the client list update
 // 处理客户端列表更新
-export function handleClientList(idx, list, selfId) {
+export function handleClientList(idx, list, selfId, pendingIds) {
 	const rd = roomsData[idx];
 	if (!rd) return;
+	if (Array.isArray(pendingIds)) {
+		rd.pendingPeers = pendingIds.length;
+		rd.pendingIds = pendingIds.slice();
+		// 第一份列表里的人 = 我们来之前就在房间里的人
+		// Whoever is in the very first list was already in the room before us
+		if (!rd.firstListPeers) rd.firstListPeers = new Set(pendingIds);
+	}
 	const oldUserIds = new Set((rd.userList || []).map(u => u.clientId));
 	const newUserIds = new Set(list.map(u => u.clientId));
 	for (const oldId of oldUserIds) {
@@ -363,6 +402,12 @@ export function handleClientSecured(idx, user) {
 	}
 	checkNameClash(idx);
 	if (rd.leavingClash) return;
+	// 至少有一个成员握手成功：密码是对的
+	if (rd.guardTimer && !(rd.passwordGuardPassed)) {
+		rd.passwordGuardPassed = true;
+		clearTimeout(rd.guardTimer);
+		rd.guardTimer = null;
+	}
 	if (!rd.isInitialized) {
 		return
 	}

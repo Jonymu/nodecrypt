@@ -280,8 +280,11 @@ class NodeCrypt {
 				}
 				const selfId = this.isString(serverDecrypted.s) ? serverDecrypted.s : null
 				if (selfId) this.clientId = selfId
+				// 第三个参数是服务器给的原始成员 id 列表（含还没完成握手的），
+				// 用来判断“房间里有别人，但一个都握不上手 = 密码不一致”
+				// Third arg: raw member ids (including handshakes that never completed)
 				try {
-					this.callbacks.onClientList(clients, selfId || this.clientId || null)
+					this.callbacks.onClientList(clients, selfId || this.clientId || null, serverDecrypted.p.slice())
 				} catch (error) {
 					this.logEvent('onMessage-client-list-callback', error, 'error')
 				}
