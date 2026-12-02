@@ -18,12 +18,19 @@ import { THEMES, getCurrentTheme, applyTheme } from './util.theme.js';
 // Import i18n utilities
 // 导入国际化工具函数
 import { t, setLanguage, getCurrentLanguage, initI18n } from './util.i18n.js';
+import {
+	applyAvatar,
+	fileToAvatar,
+	setCustomAvatar,
+	clearCustomAvatar
+} from './util.avatar.js';
 // Default settings
 // 默认设置
 const DEFAULT_SETTINGS = {
 	notify: false,
 	sound: false,
-	theme: 'theme1'
+	theme: 'theme1',
+	linkPreview: true
 	// 注意：我们不设置默认语言，让系统自动检测浏览器语言
 	// Note: We don't set a default language, let the system auto-detect browser language
 };
@@ -50,13 +57,15 @@ function saveSettings(settings) {
 		notify,
 		sound,
 		theme,
-		language
+		language,
+		linkPreview
 	} = settings;
 	localStorage.setItem('settings', JSON.stringify({
 		notify,
 		sound,
 		theme,
-		language
+		language,
+		linkPreview: linkPreview !== false
 	}))
 }
 
@@ -115,6 +124,33 @@ function setupSettingsPanel() {
 				</label>
 			</div>
 		</div>
+		<div class="settings-section">
+			<div class="settings-section-title">${t('settings.avatar', '个人资料')}</div>
+			<div class="settings-avatar-row">
+				<span class="avatar settings-avatar" id="settings-avatar-preview"></span>
+				<div class="settings-avatar-actions">
+					<button type="button" class="settings-avatar-btn" id="settings-avatar-upload">${t('settings.avatar_upload', '上传头像')}</button>
+					<button type="button" class="settings-avatar-btn ghost" id="settings-avatar-reset">${t('settings.avatar_reset', '恢复默认')}</button>
+				</div>
+				<input type="file" id="settings-avatar-file" accept="image/*" hidden>
+			</div>
+			<p class="settings-hint">${t('settings.avatar_hint', '头像只会发给同一个房间的人')}</p>
+		</div>
+
+		<div class="settings-section">
+			<div class="settings-section-title">${t('settings.messages_section', '消息显示')}</div>
+			<div class="settings-item">
+				<div class="settings-item-label">
+					<div>${t('settings.link_preview', '链接预览')}</div>
+					<div class="settings-item-sub">${t('settings.link_preview_desc', '为消息里的链接抓取标题（该网址会发送到本站服务器）')}</div>
+				</div>
+				<label class="switch">
+					<input type="checkbox" id="settings-link-preview" ${settings.linkPreview !== false ? 'checked' : ''}>
+					<span class="slider"></span>
+				</label>
+			</div>
+		</div>
+
 				<div class="settings-section">
 			<div class="settings-section-title">${t('settings.language', 'Language Settings')}</div>
 			<div class="settings-item">
@@ -142,6 +178,14 @@ function setupSettingsPanel() {
 	`;	const notifyCheckbox = $('#settings-notify', settingsContent);
 	const soundCheckbox = $('#settings-sound', settingsContent);
 	const languageSelect = $('#settings-language', settingsContent);
+	setupAvatarSection(settingsContent);
+	const previewToggle = $('#settings-link-preview', settingsContent);
+	if (previewToggle) {
+		previewToggle.addEventListener('change', () => {
+			settings.linkPreview = previewToggle.checked;
+			saveSettings(settings);
+		});
+	}
 	
 	// Language select event handler
 	// 语言选择事件处理
@@ -516,6 +560,65 @@ function showDesktopNotification(roomName, text, msgType, sender) {
 
 // Notify message entry point
 // 通知消息主入口
+// 头像：选图 → 压成 128px → 存本机 → 广播给同房间成员
+// Avatar: pick a file, shrink to 128px, keep it locally and tell the room
+function currentProfileName() {
+	try {
+		return localStorage.getItem('nodecrypt_last_user') || '';
+	} catch (error) {
+		return '';
+	}
+}
+
+function broadcastAvatar(dataUrl) {
+	// 直接遍历当前打开的连接（由 room.js 暴露在 window 上）
+	const list = Array.isArray(window.__nodecryptRooms) ? window.__nodecryptRooms : [];
+	list.forEach((rd) => {
+		if (!rd || !rd.chat) return;
+		if (rd.chat.credentials) rd.chat.credentials.avatar = dataUrl || '';
+		try {
+			rd.chat.sendChannelMessage('avatar', dataUrl || '');
+		} catch (error) { /* ignore */ }
+	});
+}
+
+function setupAvatarSection(content) {
+	const preview = $('#settings-avatar-preview', content);
+	const fileInput = $('#settings-avatar-file', content);
+	// 优先用当前房间的昵称，其次才是最近一次的昵称
+	const name = (window.__nodecryptMyName && window.__nodecryptMyName()) || currentProfileName();
+	applyAvatar(preview, name || 'NodeCrypt');
+	const upload = $('#settings-avatar-upload', content);
+	const reset = $('#settings-avatar-reset', content);
+	if (upload && fileInput) {
+		upload.addEventListener('click', () => fileInput.click());
+		fileInput.addEventListener('change', async () => {
+			const file = fileInput.files && fileInput.files[0];
+			fileInput.value = '';
+			if (!file) return;
+			try {
+				const dataUrl = await fileToAvatar(file);
+				if (!dataUrl) throw new Error('empty');
+				setCustomAvatar(name, dataUrl);
+				applyAvatar(preview, name || 'NodeCrypt');
+				if (window.__nodecryptRefreshAvatars) window.__nodecryptRefreshAvatars(name);
+				broadcastAvatar(dataUrl);
+				if (window.addSystemMsg) window.addSystemMsg(t('settings.avatar_saved', '头像已保存'));
+			} catch (error) {
+				window.alert(t('settings.avatar_failed', '头像设置失败，换一张图片试试'));
+			}
+		});
+	}
+	if (reset) {
+		reset.addEventListener('click', () => {
+			clearCustomAvatar(name);
+			applyAvatar(preview, name || 'NodeCrypt');
+			if (window.__nodecryptRefreshAvatars) window.__nodecryptRefreshAvatars(name);
+			broadcastAvatar('');
+		});
+	}
+}
+
 export function notifyMessage(roomName, msgType, text, sender) {
 	const settings = loadSettings();
 	if (settings.notify) {

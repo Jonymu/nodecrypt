@@ -1,7 +1,8 @@
 // Import necessary modules
 // 导入必要的模块
 import {
-	createAvatarSVG
+	avatarHTML,
+	applyAvatar
 } from './util.avatar.js';
 import {
 	roomsData,
@@ -29,6 +30,21 @@ import {
 import {
 	scheduleSave
 } from './util.history.js';
+import {
+	setQuote
+} from './util.composer.js';
+import {
+	maybeRenderPreview,
+	cancelPreview
+} from './util.linkPreview.js';
+
+const SAFE_MID = /^[A-Za-z0-9_-]{1,48}$/;
+
+// 只有本程序生成的 id 才允许进入选择器
+// Only ids we could have produced may be used in a selector
+export function isSafeMid(mid) {
+	return typeof mid === 'string' && SAFE_MID.test(mid);
+}
 
 // Render the chat area
 // 渲染聊天区域
@@ -41,89 +57,172 @@ export function renderChatArea() {
 	}
 	chatArea.innerHTML = '';
 	roomsData[activeRoomIndex].messages.forEach(m => {
-		if (m.type === 'me') addMsg(m.text, true, m.msgType || 'text', m.timestamp);
+		const meta = {
+			mid: m.mid,
+			quote: m.quote,
+			mention: m.mention,
+			recalled: m.recalled
+		};
+		if (m.type === 'me') addMsg(m.text, true, m.msgType || 'text', m.timestamp, meta);
 		else if (m.type === 'system') addSystemMsg(m.text, true, m.timestamp);
-		else addOtherMsg(m.text, m.userName, m.avatar, true, m.msgType || 'text', m.timestamp)
-	})
+		else addOtherMsg(m.text, m.userName, m.avatar, true, m.msgType || 'text', m.timestamp, meta)
+	});
+	resetScrollState(chatArea);
+}
+
+function timeOf(ts) {
+	const date = new Date(ts);
+	return date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
+}
+
+// 图片消息的正文（新旧三种格式都兼容）
+// Body markup for image messages (all three historical formats)
+function imageContent(text) {
+	if (typeof text === 'object' && text && text.images && Array.isArray(text.images)) {
+		const messageText = text.text ? textToHTML(text.text) : '';
+		const imageElements = text.images.map(imgData => {
+			const safeImgSrc = escapeHTML(imgData).replace(/javascript:/gi, '');
+			return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
+		}).join('');
+		if (messageText && imageElements) {
+			return `<div class="mixed-content"><div class="message-text">${messageText}</div>${imageElements}</div>`;
+		}
+		return imageElements || messageText;
+	}
+	if (typeof text === 'object' && text && text.image) {
+		const safeImgSrc = escapeHTML(text.image).replace(/javascript:/gi, '');
+		const messageText = text.text ? textToHTML(text.text) : '';
+		if (messageText) {
+			return `<div class="mixed-content"><div class="message-text">${messageText}</div><img src="${safeImgSrc}" alt="image" class="bubble-img"></div>`;
+		}
+		return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
+	}
+	const safeImgSrc = escapeHTML(String(text == null ? '' : text)).replace(/javascript:/gi, '');
+	return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
+}
+
+function quoteHtml(quote) {
+	if (!quote || (!quote.text && !quote.name)) return '';
+	const name = escapeHTML(quote.name || '');
+	const text = escapeHTML(quote.text || '');
+	const mid = isSafeMid(quote.mid) ? quote.mid : '';
+	return `<button type="button" class="bubble-quote" data-qmid="${mid}"><span class="bubble-quote-name">${name}</span><span class="bubble-quote-text">${text}</span></button>`;
+}
+
+// 组装一个气泡（自己 / 别人 / 系统共用）
+// Build one bubble element (used by own, other and system messages)
+function buildBubble(opts) {
+	const { isMe, text, msgType, ts, meta } = opts;
+	let className = 'bubble ' + (isMe ? 'me' : 'other');
+	if (msgType && msgType.includes('_private')) className += ' private-message';
+	if (msgType === 'file' || msgType === 'file_private') className += ' file-bubble';
+	if (meta && meta.mention) className += ' mention-me';
+	if (meta && meta.recalled) className += ' recalled';
+
+	let contentHtml = '';
+	if (meta && meta.recalled) {
+		contentHtml = `<span class="bubble-content bubble-recalled">${t('msg.recalled', '消息已撤回')}</span>`;
+	} else if (msgType === 'image' || msgType === 'image_private') {
+		contentHtml = imageContent(text);
+	} else if (msgType === 'file' || msgType === 'file_private') {
+		contentHtml = renderFileMessage(text, isMe);
+	} else {
+		contentHtml = textToHTML(typeof text === 'string' ? text : String(text == null ? '' : text));
+	}
+	if (meta && meta.recalled) contentHtml = '';
+
+	const bubble = document.createElement('div');
+	bubble.className = className;
+	if (isSafeMid(meta && meta.mid)) bubble.dataset.mid = meta.mid;
+	bubble.innerHTML = (meta && meta.recalled ? `<span class="bubble-content bubble-recalled">${t('msg.recalled', '消息已撤回')}</span>` : (quoteHtml(meta && meta.quote) + `<span class="bubble-content">${contentHtml}</span>`)) + `<span class="bubble-meta">${timeOf(ts)}</span>`;
+	return bubble;
+}
+
+// 新消息到达时：贴着底部就跟随滚动，否则只累计未读数
+// Follow the bottom when we are already there, otherwise just count unread
+function afterAppend(chatArea, force) {
+	const nearBottom = chatArea.scrollHeight - chatArea.scrollTop - chatArea.clientHeight < 90;
+	if (force || nearBottom) {
+		chatArea.scrollTop = chatArea.scrollHeight;
+		state.unreadBelow = 0;
+	} else if (!force) {
+		state.unreadBelow += 1;
+	}
+	updateScrollButton();
+}
+
+const state = { unreadBelow: 0, bound: false };
+let scrollBtn = null;
+
+function ensureScrollButton() {
+	if (scrollBtn && document.body.contains(scrollBtn)) return scrollBtn;
+	const main = document.querySelector('.main');
+	if (!main) return null;
+	scrollBtn = document.createElement('button');
+	scrollBtn.type = 'button';
+	scrollBtn.id = 'scroll-bottom-btn';
+	scrollBtn.className = 'scroll-bottom-btn';
+	scrollBtn.hidden = true;
+	scrollBtn.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg><span class="scroll-bottom-count"></span>`;
+	scrollBtn.addEventListener('click', () => {
+		const chatArea = $id('chat-area');
+		if (!chatArea) return;
+		chatArea.scrollTo({ top: chatArea.scrollHeight, behavior: 'smooth' });
+		resetScrollState(chatArea);
+	});
+	main.appendChild(scrollBtn);
+	return scrollBtn;
+}
+
+function updateScrollButton() {
+	const btn = ensureScrollButton();
+	const chatArea = $id('chat-area');
+	if (!btn || !chatArea) return;
+	const nearBottom = chatArea.scrollHeight - chatArea.scrollTop - chatArea.clientHeight < 90;
+	btn.hidden = nearBottom && state.unreadBelow === 0;
+	const countEl = btn.querySelector('.scroll-bottom-count');
+	if (countEl) countEl.textContent = state.unreadBelow > 0 ? String(state.unreadBelow > 99 ? '99+' : state.unreadBelow) : '';
+}
+
+function resetScrollState(chatArea) {
+	state.unreadBelow = 0;
+	updateScrollButton();
+	if (chatArea) chatArea.scrollTop = chatArea.scrollHeight;
 }
 
 // Add a message to the chat area
 // 添加消息到聊天区域
-export function addMsg(text, isHistory = false, msgType = 'text', timestamp = null) {
+export function addMsg(text, isHistory = false, msgType = 'text', timestamp = null, meta = {}) {
 	let ts = isHistory ? timestamp : (timestamp || Date.now());
 	if (!ts) return;
+	const mid = meta.mid || null;
 	if (!isHistory && activeRoomIndex >= 0) {
 		roomsData[activeRoomIndex].messages.push({
 			type: 'me',
 			text,
 			msgType,
-			timestamp: ts
+			timestamp: ts,
+			mid,
+			quote: meta.quote || null,
+			mention: !!meta.mention,
+			pt: meta.pt || null
 		});
 		scheduleSave(roomsData[activeRoomIndex])
-	}	const chatArea = $id('chat-area');
-	if (!chatArea) return;
-	let className = 'bubble me' + (msgType.includes('_private') ? ' private-message' : '');
-	const date = new Date(ts);
-	const time = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');	let contentHtml = '';	if (msgType === 'image' || msgType === 'image_private') {
-		// Handle image messages (can contain both text and images)
-		if (typeof text === 'object' && text.images && Array.isArray(text.images)) {
-			// New multi-image format: {text: "", images: ["data:image...", "data:image..."]}
-			const messageText = text.text ? textToHTML(text.text) : '';
-			const imageElements = text.images.map(imgData => {
-				const safeImgSrc = escapeHTML(imgData).replace(/javascript:/gi, '');
-				return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-			}).join('');
-					if (messageText && imageElements) {
-				// Mixed content: text + images
-				contentHtml = `<div class="mixed-content">
-					<div class="message-text">${messageText}</div>
-					${imageElements}
-				</div>`;
-			} else if (imageElements) {
-				// Images only
-				contentHtml = imageElements;
-			} else {
-				// Fallback to text only
-				contentHtml = messageText;
-			}
-		} else if (typeof text === 'object' && text.image) {
-			// Legacy single image format: {text: "", image: "data:image..."}
-			const safeImgSrc = escapeHTML(text.image).replace(/javascript:/gi, '');
-			const messageText = text.text ? textToHTML(text.text) : '';
-			
-			if (messageText) {
-				// Mixed content: text + image
-				contentHtml = `<div class="mixed-content">
-					<div class="message-text">${messageText}</div>
-					<img src="${safeImgSrc}" alt="image" class="bubble-img">
-				</div>`;
-			} else {
-				// Image only
-				contentHtml = `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-			}
-		} else {
-			// Legacy format: plain image data URL
-			const safeImgSrc = escapeHTML(text).replace(/javascript:/gi, '');
-			contentHtml = `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-		}
-	} else if (msgType === 'file' || msgType === 'file_private') {
-		// Handle file messages
-		contentHtml = renderFileMessage(text, true);
-		// Add file-bubble class for special timestamp positioning
-		className += ' file-bubble';
-	} else {
-		contentHtml = textToHTML(text)
 	}
-	const div = createElement('div', {
-		class: className
-	}, `<span class="bubble-content">${contentHtml}</span><span class="bubble-meta">${time}</span>`);
+	const chatArea = $id('chat-area');
+	if (!chatArea) return;
+	const div = buildBubble({ isMe: true, text, msgType, ts, meta: { ...meta, mid } });
 	chatArea.appendChild(div);
-	chatArea.scrollTop = chatArea.scrollHeight
+	afterAppend(chatArea, isHistory);
+	if (!isHistory) {
+		maybeRenderPreview(div.querySelector('.bubble-content'), text, msgType);
+	}
+	return div;
 }
 
 // Add a message from another user to the chat area
 // 添加来自其他用户的消息到聊天区域
-export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, msgType = 'text', timestamp = null) {
+export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, msgType = 'text', timestamp = null, meta = {}) {
 	if (!userName && activeRoomIndex >= 0) {
 		const rd = roomsData[activeRoomIndex];
 		// 优先使用文件消息自带的 userName 字段
@@ -138,74 +237,26 @@ export function addOtherMsg(msg, userName = '', avatar = '', isHistory = false, 
 	if (!ts) return;
 	const chatArea = $id('chat-area');
 	if (!chatArea) return;
-	const bubbleWrap = createElement('div', {
-		class: 'bubble-other-wrap'
-	});	let contentHtml = '';	if (msgType === 'image' || msgType === 'image_private') {
-		// Handle image messages (can contain both text and images)
-		if (typeof msg === 'object' && msg.images && Array.isArray(msg.images)) {
-			// New multi-image format: {text: "", images: ["data:image...", "data:image..."]}
-			const messageText = msg.text ? textToHTML(msg.text) : '';
-			const imageElements = msg.images.map(imgData => {
-				const safeImgSrc = escapeHTML(imgData).replace(/javascript:/gi, '');
-				return `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-			}).join('');
-					if (messageText && imageElements) {
-				// Mixed content: text + images
-				contentHtml = `<div class="mixed-content">
-					<div class="message-text">${messageText}</div>
-					${imageElements}
-				</div>`;
-			} else if (imageElements) {
-				// Images only
-				contentHtml = imageElements;
-			} else {
-				// Fallback to text only
-				contentHtml = messageText;
-			}
-		} else if (typeof msg === 'object' && msg.image) {
-			// Legacy single image format: {text: "", image: "data:image..."}
-			const safeImgSrc = escapeHTML(msg.image).replace(/javascript:/gi, '');
-			const messageText = msg.text ? textToHTML(msg.text) : '';
-			
-			if (messageText) {
-				// Mixed content: text + image
-				contentHtml = `<div class="mixed-content">
-					<div class="message-text">${messageText}</div>
-					<img src="${safeImgSrc}" alt="image" class="bubble-img">
-				</div>`;
-			} else {
-				// Image only
-				contentHtml = `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-			}
-		} else {
-			// Legacy format: plain image data URL
-			const safeImgSrc = escapeHTML(msg).replace(/javascript:/gi, '');
-			contentHtml = `<img src="${safeImgSrc}" alt="image" class="bubble-img">`;
-		}
-	} else if (msgType === 'file' || msgType === 'file_private') {
-		// Handle file messages
-		contentHtml = renderFileMessage(msg, false);	} else {
-		contentHtml = textToHTML(msg)
-	}
-	const safeUserName = escapeHTML(userName);
-	const date = new Date(ts);
-	const time = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
-	let bubbleClasses = 'bubble other';
-	if (msgType && msgType.includes('_private')) {
-		bubbleClasses += ' private-message'
-	}
-	if (msgType === 'file' || msgType === 'file_private') {
-		bubbleClasses += ' file-bubble';
-	}
-	bubbleWrap.innerHTML = `<span class="avatar"></span><div class="bubble-other-main"><div class="${bubbleClasses}"><div class="bubble-other-name">${safeUserName}</div><span class="bubble-content">${contentHtml}</span><span class="bubble-meta">${time}</span></div></div>`;
-	const svg = createAvatarSVG(userName);
-	const avatarEl = $('.avatar', bubbleWrap);
-	if (avatarEl) {
-		const cleanSvg = svg.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-		avatarEl.innerHTML = cleanSvg
-	}
+
+	const bubbleWrap = createElement('div', { class: 'bubble-other-wrap' });
+	const bubble = buildBubble({ isMe: false, text: msg, msgType, ts, meta: { ...meta } });
+	bubble.classList.add('other');
+	const nameEl = createElement('div', { class: 'bubble-other-name' });
+	nameEl.textContent = userName;
+	const main = createElement('div', { class: 'bubble-other-main' });
+	main.appendChild(nameEl);
+	main.appendChild(bubble);
+
+	const avatarEl = createElement('span', { class: 'avatar' });
+	applyAvatar(avatarEl, userName);
+	bubbleWrap.appendChild(avatarEl);
+	bubbleWrap.appendChild(main);
 	chatArea.appendChild(bubbleWrap);
-	chatArea.scrollTop = chatArea.scrollHeight
+	afterAppend(chatArea, isHistory);
+	if (!isHistory) {
+		maybeRenderPreview(bubble.querySelector('.bubble-content'), msg, msgType);
+	}
+	return bubbleWrap;
 }
 
 // Add a system message to the chat area
@@ -229,7 +280,193 @@ export function addSystemMsg(text, isHistory = false, timestamp = null, sessionO
 		class: 'bubble system'
 	}, `<span class="bubble-content">${safeText}</span>`);
 	chatArea.appendChild(div);
-	chatArea.scrollTop = chatArea.scrollHeight
+	afterAppend(chatArea, isHistory);
+}
+
+/* ------------------------------------------------------------------ */
+/* 撤回                                                                */
+/* ------------------------------------------------------------------ */
+
+function findMessage(rd, mid) {
+	if (!rd || !Array.isArray(rd.messages) || !isSafeMid(mid)) return null;
+	for (let i = rd.messages.length - 1; i >= 0; i--) {
+		if (rd.messages[i] && rd.messages[i].mid === mid) return rd.messages[i];
+	}
+	return null;
+}
+
+function markRecalledInDom(mid) {
+	if (!isSafeMid(mid)) return;
+	const bubbles = document.querySelectorAll('#chat-area [data-mid]');
+	bubbles.forEach((el) => {
+		if (el.dataset.mid !== mid) return;
+		el.classList.add('recalled');
+		const quote = el.querySelector('.bubble-quote');
+		if (quote) quote.remove();
+		const content = el.querySelector('.bubble-content');
+		if (content) {
+			content.className = 'bubble-content bubble-recalled';
+			content.textContent = t('msg.recalled', '消息已撤回');
+		}
+	});
+}
+
+// 本机立即把消息标成已撤回，再交给服务器转发给房间成员
+// Mark locally first, then tell the room through the encrypted channel
+export function recallMessage(mid) {
+	const rd = roomsData[activeRoomIndex];
+	const msg = findMessage(rd, mid);
+	if (!rd || !msg || msg.recalled) return false;
+	msg.recalled = true;
+	markRecalledInDom(mid);
+	cancelPreview(mid);
+	scheduleSave(rd);
+	if (rd.chat) {
+		const payload = { mid };
+		if (msg.msgType && msg.msgType.includes('_private') && msg.pt) {
+			rd.chat.sendDirectMessage(msg.pt, 'recall', payload);
+		} else {
+			rd.chat.sendChannelMessage('recall', payload);
+		}
+	}
+	return true;
+}
+
+// 收到别人的撤回：更新本地记录和界面
+// A peer recalled something: update the stored record and the bubble
+export function applyRemoteRecall(mid, idx) {
+	const room = roomsData[typeof idx === 'number' ? idx : activeRoomIndex];
+	const msg = findMessage(room, mid);
+	if (!msg) return;
+	msg.recalled = true;
+	if (typeof idx !== 'number' || idx === activeRoomIndex) markRecalledInDom(mid);
+	cancelPreview(mid);
+	scheduleSave(room);
+}
+
+/* ------------------------------------------------------------------ */
+/* 消息菜单：复制 / 引用 / 撤回                                          */
+/* ------------------------------------------------------------------ */
+
+let menuEl = null;
+
+function ensureMenu() {
+	if (menuEl && document.body.contains(menuEl)) return menuEl;
+	menuEl = document.createElement('div');
+	menuEl.className = 'msg-menu';
+	menuEl.id = 'msg-menu';
+	menuEl.hidden = true;
+	document.body.appendChild(menuEl);
+	document.addEventListener('click', (event) => {
+		if (menuEl && !menuEl.hidden && !menuEl.contains(event.target)) hideMenu();
+	});
+	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape') hideMenu();
+	});
+	return menuEl;
+}
+
+function hideMenu() {
+	if (menuEl) menuEl.hidden = true;
+}
+
+function bubbleTextOf(el) {
+	const content = el.querySelector('.bubble-content');
+	if (!content) return '';
+	const img = content.querySelector('.bubble-img');
+	if (img) return '';
+	return (content.innerText || '').trim();
+}
+
+function openMenu(x, y, bubbleEl) {
+	const rd = roomsData[activeRoomIndex];
+	const mid = bubbleEl.dataset.mid || '';
+	const msg = findMessage(rd, mid);
+	const menu = ensureMenu();
+	const isMe = bubbleEl.classList.contains('me');
+	const recalled = !msg || msg.recalled;
+	const items = [];
+	const text = bubbleTextOf(bubbleEl);
+	if (text) items.push({ key: 'copy', label: t('msg.copy', '复制') });
+	if (!recalled) items.push({ key: 'quote', label: t('msg.quote', '引用') });
+	if (isMe && !recalled && msg && msg.mid) items.push({ key: 'recall', label: t('msg.recall', '撤回') });
+	if (!items.length) return;
+	menu.innerHTML = items.map((it) => `<button type="button" class="msg-menu-item" data-act="${it.key}">${it.label}</button>`).join('');
+	menu.hidden = false;
+	const rect = menu.getBoundingClientRect();
+	menu.style.left = Math.min(Math.max(8, x), window.innerWidth - rect.width - 8) + 'px';
+	menu.style.top = Math.min(Math.max(8, y), window.innerHeight - rect.height - 8) + 'px';
+	menu.onclick = (event) => {
+		const btn = event.target.closest('.msg-menu-item');
+		if (!btn) return;
+		const act = btn.dataset.act;
+		hideMenu();
+		if (act === 'copy') {
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(text).catch(() => {});
+			}
+		} else if (act === 'quote') {
+			if (msg) setQuote(msg);
+		} else if (act === 'recall') {
+			recallMessage(mid);
+		}
+	};
+}
+
+// 桌面右键 + 手机长按，都打开同一个菜单
+// Right click on desktop and long press on touch both open the same menu
+export function setupMessageActions() {
+	if (state.bound) return;
+	state.bound = true;
+	const chatArea = $id('chat-area');
+	if (!chatArea) return;
+	let pressTimer = null;
+	let pressPoint = null;
+
+	on(chatArea, 'contextmenu', (event) => {
+		const bubble = event.target.closest('.bubble');
+		if (!bubble || bubble.classList.contains('system')) return;
+		event.preventDefault();
+		openMenu(event.clientX, event.clientY, bubble);
+	});
+	on(chatArea, 'pointerdown', (event) => {
+		if (event.pointerType === 'mouse') return;
+		const bubble = event.target.closest('.bubble');
+		if (!bubble || bubble.classList.contains('system')) return;
+		pressPoint = { x: event.clientX, y: event.clientY, bubble };
+		pressTimer = setTimeout(() => {
+			if (!pressPoint) return;
+			openMenu(pressPoint.x, pressPoint.y, pressPoint.bubble);
+			pressPoint = null;
+		}, 480);
+	});
+	const cancelPress = () => {
+		if (pressTimer) clearTimeout(pressTimer);
+		pressTimer = null;
+		pressPoint = null;
+	};
+	on(chatArea, 'pointerup', cancelPress);
+	on(chatArea, 'pointermove', (event) => {
+		if (!pressPoint) return;
+		if (Math.abs(event.clientX - pressPoint.x) > 10 || Math.abs(event.clientY - pressPoint.y) > 10) cancelPress();
+	});
+	on(chatArea, 'pointercancel', cancelPress);
+	on(chatArea, 'scroll', updateScrollButton);
+	window.addEventListener('resize', updateScrollButton);
+
+	// 点引用块跳到原消息（找不到就忽略）
+	on(chatArea, 'click', (event) => {
+		const quote = event.target.closest('.bubble-quote');
+		if (!quote) return;
+		const mid = quote.dataset.qmid;
+		if (!isSafeMid(mid)) return;
+		const target = chatArea.querySelector(`[data-mid="${mid}"]`);
+		if (!target) return;
+		target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		target.classList.add('bubble-flash');
+		setTimeout(() => target.classList.remove('bubble-flash'), 1200);
+	});
+	updateScrollButton();
 }
 
 // Update the style of the chat input area
@@ -353,7 +590,7 @@ function renderFileMessage(fileData, isSender) {
 		totalVolumes,
 		fileCount,
 		isArchive
-	} = fileData;
+	} = fileData || {};
 	
 	// For archive files, show file count and total size
 	let displayName, displayMeta;

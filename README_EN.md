@@ -19,9 +19,11 @@ The cryptographic protocol and the three-layer key design come from upstream —
 - **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation that the rest of the room cannot see.
-- **Rich messages**: images and files (batch upload), emoji, avatars, multiple themes, English and Chinese UI.
+- **Rich messages**: images and files (batch upload), emoji, custom avatars, link preview cards, multiple themes, English and Chinese UI.
+- **Message actions**: recall, quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
 - **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
-- **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded.
+- **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded; opening a room from history shows the local copy without connecting.
+- **Room directory**: publish a room on the home page (with or without a password) or keep it private.
 - **No account**: join with an anonymous nickname, nothing is registered or persisted.
 
 ## 🚀 Quick Start
@@ -63,7 +65,7 @@ docker build -t nodecrypt .
 docker run -d --name nodecrypt -p 80:80 nodecrypt
 ```
 
-The image runs the Node signaling server in `server/server.js`; it has no SFU relay, so calls with 3+ participants use mesh. Pushes to `main` build the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt `ghcr.io/jonymu/nodecrypt` is available too.
+The image runs the Node signaling server in `server/server.js`; it has no SFU relay, so calls with 3+ participants use mesh, and the room directory and link previews (which need the Worker's `/api/*`) show an unavailable hint — everything else works the same. Pushes to `main` build the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt `ghcr.io/jonymu/nodecrypt` is available too.
 
 ## 📝 Project Introduction
 
@@ -91,6 +93,7 @@ NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowl
 - **Live member list**: the online list is fully transparent and every join or leave is announced to all members in real time
 - **No history for newcomers**: the server keeps no messages, so a new member cannot see earlier chat
 - **Encrypted private chat**: clicking an avatar starts an end-to-end encrypted 1:1 conversation invisible to the rest of the room
+- **Two opt-in exceptions**: publishing a room to the home page stores its name and description on the server (messages stay encrypted); enabling link previews makes this server fetch a URL's title and cover image once. Both can be turned off at any time.
 
 ### Room Password Mechanism
 
@@ -231,9 +234,11 @@ Call invites are point-to-point encrypted messages, so both sides must already b
 
 Chat messages live in memory by default; browser-local saving can be enabled:
 
-- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with room name, nickname, last visit, message count and last message preview — one click enters the room; entries can be removed one by one or cleared entirely.
+- A **history button in the top-left corner** (login page and chat page) opens a "Room history" drawer with room name, nickname, last visit, message count and last message preview; entries can be removed one by one or cleared entirely.
+- Clicking an entry opens a **read-only local copy** first: quotes, recall state and timestamps are there, but nothing connects and nobody in the room is disturbed. Press "Enter room" to actually join.
 - Stored in `localStorage` (`nodecrypt_history_v1`), keyed by room + nickname; at most 120 messages / ~120 KB per room, with images and files reduced to a placeholder.
 - Everything stays **on this device** and is never uploaded. Room passwords are stored locally too — press `×` to forget a room on a shared computer.
+- Custom avatars also stay local (`nodecrypt_avatars_v1`) and are only sent to people in the same room, inside the encrypted channel.
 
 ## 🛠️ Technical Implementation
 

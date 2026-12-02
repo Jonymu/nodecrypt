@@ -2,7 +2,9 @@
 // NodeCrypt 网页客户端的 UI 逻辑
 
 import {
-	createAvatarSVG
+	createAvatarSVG,
+	applyAvatar,
+	getCustomAvatar
 } from './util.avatar.js';
 import {
 	roomsData,
@@ -31,6 +33,13 @@ import {
 	removeRoom,
 	clearHistory
 } from './util.history.js';
+import {
+	openHistoryViewer
+} from './util.historyViewer.js';
+import {
+	openPublicPanel,
+	openPublishDialog
+} from './util.directory.js';
 
 // Utility functions for security and error handling
 // 安全和错误处理工具函数
@@ -110,6 +119,9 @@ function showFallbackCopy(text, prefix) {
 function executeMenuAction(action, closeMenuCallback) {
 	try {
 		switch (action) {
+			case 'publish':
+				openPublishDialog();
+				break;
 			case 'share':
 				handleShareAction();
 				break;
@@ -179,7 +191,7 @@ export function renderMainHeader() {
 	}
 	const safeRoomName = escapeHTML(roomName);
 	const historyBtnHtml = `<button type="button" class="history-btn" id="history-btn" aria-label="${t('ui.history', '历史房间')}" title="${t('ui.history', '历史房间')}">${HISTORY_ICON}</button>`;
-	$id("main-header").innerHTML = historyBtnHtml + `<button class="mobile-menu-btn"id="mobile-menu-btn"aria-label="Open Sidebar"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><path fill-rule="evenodd"clip-rule="evenodd"d="M21.4498 10.275L11.9998 3.1875L2.5498 10.275L2.9998 11.625H3.7498V20.25H20.2498V11.625H20.9998L21.4498 10.275ZM5.2498 18.75V10.125L11.9998 5.0625L18.7498 10.125V18.75H14.9999V14.3333L14.2499 13.5833H9.74988L8.99988 14.3333V18.75H5.2498ZM10.4999 18.75H13.4999V15.0833H10.4999V18.75Z"fill="#808080"></path></g></svg></button><div class="main-header-center"id="main-header-center"><div class="main-header-flex"><div class="group-title group-title-bold">#${safeRoomName}</div><span class="main-header-members">${onlineCount} ${t('ui.members', 'members')}</span></div></div><div class="main-header-actions"><button class="more-btn"id="more-btn"aria-label="More Options"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><circle cx="12"cy="6"r="1.5"fill="#808080"></circle><circle cx="12"cy="12"r="1.5"fill="#808080"></circle><circle cx="12"cy="18"r="1.5"fill="#808080"></circle></g></svg></button><button class="mobile-info-btn"id="mobile-info-btn"aria-label="Open Members"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><path fill-rule="evenodd"clip-rule="evenodd"d="M16.0603 18.307C14.89 19.0619 13.4962 19.5 12 19.5C10.5038 19.5 9.10996 19.0619 7.93972 18.307C8.66519 16.7938 10.2115 15.75 12 15.75C13.7886 15.75 15.3349 16.794 16.0603 18.307ZM17.2545 17.3516C16.2326 15.5027 14.2632 14.25 12 14.25C9.73663 14.25 7.76733 15.5029 6.74545 17.3516C5.3596 15.9907 4.5 14.0958 4.5 12C4.5 7.85786 7.85786 4.5 12 4.5C16.1421 4.5 19.5 7.85786 19.5 12C19.5 14.0958 18.6404 15.9908 17.2545 17.3516ZM21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C16.9706 3 21 7.02944 21 12ZM12 12C13.2426 12 14.25 10.9926 14.25 9.75C14.25 8.50736 13.2426 7.5 12 7.5C10.7574 7.5 9.75 8.50736 9.75 9.75C9.75 10.9926 10.7574 12 12 12ZM12 13.5C14.0711 13.5 15.75 11.8211 15.75 9.75C15.75 7.67893 14.0711 6 12 6C9.92893 6 8.25 7.67893 8.25 9.75C8.25 11.8211 9.92893 13.5 12 13.5Z"fill="#808080"></path></g></svg></button><div class="more-menu"id="more-menu"><div class="more-menu-item"data-action="share">${t('action.share', 'Share')}</div><div class="more-menu-item"data-action="exit">${t('action.exit', 'Quit')}</div></div></div>`;
+	$id("main-header").innerHTML = historyBtnHtml + `<button class="mobile-menu-btn"id="mobile-menu-btn"aria-label="Open Sidebar"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><path fill-rule="evenodd"clip-rule="evenodd"d="M21.4498 10.275L11.9998 3.1875L2.5498 10.275L2.9998 11.625H3.7498V20.25H20.2498V11.625H20.9998L21.4498 10.275ZM5.2498 18.75V10.125L11.9998 5.0625L18.7498 10.125V18.75H14.9999V14.3333L14.2499 13.5833H9.74988L8.99988 14.3333V18.75H5.2498ZM10.4999 18.75H13.4999V15.0833H10.4999V18.75Z"fill="#808080"></path></g></svg></button><div class="main-header-center"id="main-header-center"><div class="main-header-flex"><div class="group-title group-title-bold">#${safeRoomName}</div><span class="main-header-members">${onlineCount} ${t('ui.members', 'members')}</span></div></div><div class="main-header-actions"><button class="more-btn"id="more-btn"aria-label="More Options"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><circle cx="12"cy="6"r="1.5"fill="#808080"></circle><circle cx="12"cy="12"r="1.5"fill="#808080"></circle><circle cx="12"cy="18"r="1.5"fill="#808080"></circle></g></svg></button><button class="mobile-info-btn"id="mobile-info-btn"aria-label="Open Members"><svg width="35px"height="35px"viewBox="0 0 24 24"fill="none"xmlns="http://www.w3.org/2000/svg"><g id="SVGRepo_bgCarrier"stroke-width="0"></g><g id="SVGRepo_tracerCarrier"stroke-linecap="round"stroke-linejoin="round"></g><g id="SVGRepo_iconCarrier"><path fill-rule="evenodd"clip-rule="evenodd"d="M16.0603 18.307C14.89 19.0619 13.4962 19.5 12 19.5C10.5038 19.5 9.10996 19.0619 7.93972 18.307C8.66519 16.7938 10.2115 15.75 12 15.75C13.7886 15.75 15.3349 16.794 16.0603 18.307ZM17.2545 17.3516C16.2326 15.5027 14.2632 14.25 12 14.25C9.73663 14.25 7.76733 15.5029 6.74545 17.3516C5.3596 15.9907 4.5 14.0958 4.5 12C4.5 7.85786 7.85786 4.5 12 4.5C16.1421 4.5 19.5 7.85786 19.5 12C19.5 14.0958 18.6404 15.9908 17.2545 17.3516ZM21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C16.9706 3 21 7.02944 21 12ZM12 12C13.2426 12 14.25 10.9926 14.25 9.75C14.25 8.50736 13.2426 7.5 12 7.5C10.7574 7.5 9.75 8.50736 9.75 9.75C9.75 10.9926 10.7574 12 12 12ZM12 13.5C14.0711 13.5 15.75 11.8211 15.75 9.75C15.75 7.67893 14.0711 6 12 6C9.92893 6 8.25 7.67893 8.25 9.75C8.25 11.8211 9.92893 13.5 12 13.5Z"fill="#808080"></path></g></svg></button><div class="more-menu"id="more-menu"><div class="more-menu-item"data-action="publish">${t('dir.publish_menu', '公开到主页')}</div><div class="more-menu-item"data-action="share">${t('action.share', 'Share')}</div><div class="more-menu-item"data-action="exit">${t('action.exit', 'Quit')}</div></div></div>`;
 	setupMoreBtnMenu();
 	setupMobileUIHandlers();
 	setupHistoryButton()
@@ -322,11 +334,7 @@ export function createUserItem(user, isMe) {
 	const safeUserName = escapeHTML(rawName);
 	div.innerHTML = `<span class="avatar"></span><div class="member-info"><div class="member-name">${safeUserName}${isMe?t('ui.me', ' (me)'):''}</div></div>`;
 	const avatarEl = div.querySelector('.avatar');
-	if (avatarEl) {
-		const svg = createAvatarSVG(rawName);
-		const cleanSvg = svg.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-		avatarEl.innerHTML = cleanSvg
-	}
+	if (avatarEl) applyAvatar(avatarEl, rawName);
 	if (!isMe) {
 		div.onclick = () => togglePrivateChat(user.clientId, safeUserName)
 	}
@@ -596,6 +604,54 @@ export function initLoginForm() {
 	document.body.classList.add('login-page');
 
 	mountLoginHistoryButton();
+	mountLoginPublicButton();
+}
+
+// 登录页左上角第二个按钮：公开房间目录
+// Second login-page button: the public room directory
+function mountLoginPublicButton() {
+	const front = document.querySelector('.flip-card-front');
+	if (!front || document.getElementById('login-public-btn')) return;
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.id = 'login-public-btn';
+	btn.className = 'help-btn history-toggle-btn public-toggle-btn';
+	btn.innerHTML = PUBLIC_ICON;
+	btn.title = t('dir.title', '公开房间');
+	btn.setAttribute('aria-label', t('dir.title', '公开房间'));
+	btn.addEventListener('click', () => openPublicPanel(fillLoginFromDirectory));
+	front.appendChild(btn);
+}
+
+// 从目录里挑一个房间：只填表单，用户自己按「确定」才连接
+// Picking a room from the directory only fills the form, nothing connects yet
+function fillLoginFromDirectory(room) {
+	const nameInput = document.getElementById('roomName');
+	const pwdInput = document.getElementById('password');
+	const userInput = document.getElementById('userName');
+	if (!nameInput) return;
+	nameInput.value = room.name || '';
+	if (pwdInput) pwdInput.value = '';
+	nameInput.style.border = '';
+	nameInput.style.background = '';
+	if (nameInput._publicTip) {
+		nameInput._publicTip.remove();
+		nameInput._publicTip = null;
+	}
+	if (!userInput || !userInput.value.trim()) {
+		if (userInput) userInput.focus();
+		return;
+	}
+	if (room.hasPassword && pwdInput) {
+		const tip = document.createElement('div');
+		tip.className = 'login-public-tip';
+		tip.textContent = t('dir.need_password_hint', '这个房间需要密码，输入后按确定进入');
+		nameInput.parentNode.appendChild(tip);
+		nameInput._publicTip = tip;
+		pwdInput.focus();
+	} else if (pwdInput) {
+		pwdInput.focus();
+	}
 }
 
 // 登录页左上角的历史按钮（打开同一个历史房间抽屉）
@@ -617,6 +673,8 @@ function mountLoginHistoryButton() {
 /* ------------------------------------------------------------------ */
 /* 历史房间：左上角按钮 + 左侧抽屉                                       */
 /* ------------------------------------------------------------------ */
+
+const PUBLIC_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M3.5 9h17M3.5 15h17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3Z" stroke="currentColor" stroke-width="1.6"/></svg>`;
 
 const HISTORY_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 8v4l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.05 11a9 9 0 1 1 .52 4.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 4v5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -727,11 +785,20 @@ function historyItem(room) {
 	item.appendChild(avatar);
 	item.appendChild(main);
 	item.appendChild(del);
-	item.addEventListener('click', () => enterHistoryRoom(room));
+	// 点一下先看本机记录（不连接房间），需要继续聊再点「进入房间」
+	// A click opens the local-only viewer first; entering the room is explicit
+	const openViewer = () => openHistoryViewer(room.key, {
+		onEnter: enterHistoryRoom,
+		onDelete: (rec) => {
+			removeRoom(rec.name || room.name, rec.userName || room.userName);
+			renderHistoryPanel();
+		}
+	});
+	item.addEventListener('click', openViewer);
 	item.addEventListener('keydown', (event) => {
 		if (event.key === 'Enter' || event.key === ' ') {
 			event.preventDefault();
-			enterHistoryRoom(room);
+			openViewer();
 		}
 	});
 	return item;

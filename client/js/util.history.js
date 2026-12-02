@@ -92,6 +92,18 @@ function compactText(msg) {
 	return { text: '', msgType: 'text' };
 }
 
+// 引用/撤回/提及都只是小字段，直接跟着消息存下来
+// Quote / recall / mention flags are small, keep them next to the message
+function compactQuote(quote) {
+	if (!quote || typeof quote !== 'object') return null;
+	const text = typeof quote.text === 'string' ? quote.text.slice(0, 160) : '';
+	return {
+		mid: quote.mid || '',
+		name: String(quote.name || ''),
+		text
+	};
+}
+
 function compactMessage(msg) {
 	if (msg && msg.sessionOnly) return null;
 	const compacted = compactText(msg);
@@ -101,6 +113,11 @@ function compactMessage(msg) {
 		msgType: compacted.msgType,
 		timestamp: msg.timestamp || 0
 	};
+	if (msg.mid) out.mid = msg.mid;
+	if (msg.recalled) out.recalled = true;
+	if (msg.mention) out.mention = true;
+	const quote = compactQuote(msg.quote);
+	if (quote) out.quote = quote;
 	if (msg.userName !== undefined) out.userName = msg.userName;
 	if (msg.avatar !== undefined) out.avatar = msg.avatar;
 	return out;
@@ -160,6 +177,34 @@ export function loadRoom(name, userName) {
 	const rec = all.rooms[recordKey(name, userName)];
 	if (!rec || !Array.isArray(rec.messages)) return null;
 	return rec;
+}
+
+// 同一个房间可能因为换过昵称而存了多份：找不到完全匹配的那份时，
+// 退回这个房间里最近更新的一份，避免「明明存过却什么都不显示」
+// The same room may be stored under an older nickname; fall back to the
+// newest record for that room so saved messages never silently disappear
+export function loadLatestRoom(name) {
+	const all = readAll();
+	const target = roomKey(name);
+	let best = null;
+	Object.keys(all.rooms).forEach((key) => {
+		const rec = all.rooms[key];
+		if (!rec || roomKey(rec.name) !== target) return;
+		if (!Array.isArray(rec.messages) || !rec.messages.length) return;
+		if (!best || (rec.updatedAt || 0) > (best.updatedAt || 0)) {
+			best = { key, ...rec };
+		}
+	});
+	return best;
+}
+
+// 按存储 key 直接取一条记录（本地只读查看器用）
+// Load one record by its storage key (used by the local-only viewer)
+export function loadRecord(key) {
+	const all = readAll();
+	const rec = all.rooms[String(key || '')];
+	if (!rec || !Array.isArray(rec.messages)) return null;
+	return { key, ...rec };
 }
 
 export function listRooms() {

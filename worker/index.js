@@ -1,5 +1,19 @@
 import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, isObject, getTime } from './utils.js';
 import { handleSfu } from './sfu.js';
+import { handleUnfurl } from './unfurl.js';
+
+const MAX_PUBLIC_ROOMS = 200;
+const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store'
+    }
+  });
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -11,6 +25,17 @@ export default {
       const id = env.CHAT_ROOM.idFromName('chat-room');
       const stub = env.CHAT_ROOM.get(id);
       return stub.fetch(request);
+    }
+
+    // 公开房间目录（存在同一个 Durable Object 的 storage 里）
+    if (url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/')) {
+      const id = env.CHAT_ROOM.idFromName('chat-room');
+      return env.CHAT_ROOM.get(id).fetch(request);
+    }
+
+    // 链接预览：抓取目标网页的 OpenGraph 信息
+    if (url.pathname === '/api/unfurl') {
+      return handleUnfurl(request);
     }
 
     // SFU 代理：只转发 SFU 控制面（SDP/会话），媒体不经过 Worker
@@ -112,11 +137,123 @@ export class ChatRoom {  constructor(state, env) {
     }
   }
 
+  // 公开房间目录：只存房间名、描述、是否需要密码和校验用的 token
+  // Public room directory: name, description, password flag and an owner token
+  async loadPublicRooms() {
+    if (this.publicRooms) return this.publicRooms;
+    try {
+      const stored = await this.state.storage.get('publicRooms');
+      this.publicRooms = isObject(stored) ? stored : {};
+    } catch (error) {
+      this.publicRooms = {};
+    }
+    return this.publicRooms;
+  }
+
+  async savePublicRooms() {
+    const rooms = this.publicRooms || {};
+    const now = Date.now();
+    Object.keys(rooms).forEach((key) => {
+      if (!rooms[key] || (now - (rooms[key].updatedAt || 0)) > PUBLIC_ROOM_TTL_MS) delete rooms[key];
+    });
+    const left = Object.keys(rooms);
+    if (left.length > MAX_PUBLIC_ROOMS) {
+      left.sort((a, b) => (rooms[a].updatedAt || 0) - (rooms[b].updatedAt || 0));
+      left.slice(0, left.length - MAX_PUBLIC_ROOMS).forEach((key) => { delete rooms[key]; });
+    }
+    try {
+      await this.state.storage.put('publicRooms', rooms);
+    } catch (error) {
+      logEvent('save-public-rooms', error, 'error');
+    }
+  }
+
+  // 房间在服务器里是按 sha256(房间名) 分频道的，用同样的算法数一下在线人数
+  // Channels are keyed by sha256(room name); reuse that to report live members
+  async channelMemberCount(name) {
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(name)));
+      const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const list = this.channels[hash];
+      return Array.isArray(list) ? list.length : 0;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  async handleApi(request) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/api/rooms') {
+      return jsonResponse({ error: 'not found' }, 404);
+    }
+    const rooms = await this.loadPublicRooms();
+
+    if (request.method === 'GET') {
+      const list = [];
+      for (const key of Object.keys(rooms)) {
+        const room = rooms[key];
+        if (!room || !room.name) continue;
+        list.push({
+          name: room.name,
+          description: room.description || '',
+          hasPassword: !!room.hasPassword,
+          members: await this.channelMemberCount(room.name),
+          updatedAt: room.updatedAt || 0
+        });
+      }
+      list.sort((a, b) => (b.members - a.members) || (b.updatedAt - a.updatedAt));
+      return jsonResponse({ ok: true, rooms: list.slice(0, 60) });
+    }
+
+    if (request.method === 'POST') {
+      let body = null;
+      try {
+        body = await request.json();
+      } catch (error) {
+        body = null;
+      }
+      if (!isObject(body)) return jsonResponse({ error: 'bad body' }, 400);
+      const name = isString(body.name) ? body.name.trim() : '';
+      const token = isString(body.token) ? body.token.trim() : '';
+      if (!name || name.length > 64) return jsonResponse({ error: 'bad name' }, 400);
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(token)) return jsonResponse({ error: 'bad token' }, 400);
+      const key = name.toLowerCase();
+      const existing = rooms[key];
+      if (existing && existing.token !== token) return jsonResponse({ error: 'forbidden' }, 403);
+      const description = isString(body.description) ? body.description.trim().slice(0, 200) : '';
+      rooms[key] = {
+        name,
+        description,
+        hasPassword: !!body.hasPassword,
+        token,
+        createdAt: existing && existing.createdAt ? existing.createdAt : Date.now(),
+        updatedAt: Date.now()
+      };
+      await this.savePublicRooms();
+      return jsonResponse({ ok: true });
+    }
+
+    if (request.method === 'DELETE') {
+      const name = (url.searchParams.get('name') || '').trim();
+      const token = (url.searchParams.get('token') || '').trim();
+      const key = name.toLowerCase();
+      const existing = rooms[key];
+      if (!existing) return jsonResponse({ ok: true });
+      if (!token || existing.token !== token) return jsonResponse({ error: 'forbidden' }, 403);
+      delete rooms[key];
+      await this.savePublicRooms();
+      return jsonResponse({ ok: true });
+    }
+
+    return jsonResponse({ error: 'method not allowed' }, 405);
+  }
+
   async fetch(request) {
     // Check for WebSocket upgrade
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
-      return new Response('Expected WebSocket Upgrade', { status: 426 });
+      // 非 WebSocket 请求：公开房间目录的 HTTP 接口
+      return this.handleApi(request);
     }
 
     // Ensure RSA keys are initialized

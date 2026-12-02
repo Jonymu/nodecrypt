@@ -68,8 +68,18 @@ import {
 	addSystemMsg,         // 添加系统消息 / Add a system message
 	setupImagePreview,    // 设置图片预览功能 / Setup image preview
 	setupInputPlaceholder, // 设置输入框的占位提示 / Setup placeholder for input box
+	setupMessageActions,   // 消息右键/长按菜单（复制、引用、撤回）
 	autoGrowInput         // 自动调整输入框高度 / Auto adjust input height
 } from './chat.js';
+
+// 输入区：引用条与 @ 提醒
+import {
+	setupComposer,
+	newMessageId,
+	getQuote,
+	clearQuote,
+	detectMentions
+} from './util.composer.js';
 
 // 从 ui.js 中导入 UI 界面相关的功能
 // Import user interface functions from ui.js
@@ -146,6 +156,7 @@ window.addEventListener('DOMContentLoaded', () => {
 	autofillRoomPwd();	setupInputPlaceholder();
 	setupMoreBtnMenu();
 	setupImagePreview();	setupEmojiPicker();
+	setupComposer();	setupMessageActions();
 	// 由于我们已经在DOM加载前预先初始化了语言设置，这里不需要重复初始化
 	// initSettings();
 	// updateStaticTexts(); // 在初始化设置后更新静态文本 / Update static texts after initializing settings
@@ -201,6 +212,15 @@ window.addEventListener('DOMContentLoaded', () => {
 		const rd = roomsData[activeRoomIndex]; // 当前房间数据 / Current room data
 		
 		if (rd && rd.chat) {
+			// 每条消息带一个 id，引用和撤回都靠它定位
+			// Every message carries an id so quoting and recall can find it
+			const mid = newMessageId();
+			const quote = getQuote();
+			const mentions = detectMentions(text, rd.userList || []);
+			const extra = { i: mid };
+			if (quote) extra.q = quote;
+			if (mentions.length) extra.mn = mentions;
+			const meta = { mid, quote };
 			if (images.length > 0) {
 				// 发送包含图片的消息 (支持多图和文字合并)
 				// Send message with images (supports multiple images and text combined)
@@ -217,7 +237,8 @@ window.addEventListener('DOMContentLoaded', () => {
 						const clientMessagePayload = {
 							a: 'm',
 							t: 'image_private',
-							d: messageContent
+							d: messageContent,
+							...extra
 						};
 						const encryptedClientMessage = rd.chat.encryptClientMessage(clientMessagePayload, targetClient.shared);
 						const serverRelayPayload = {
@@ -225,16 +246,17 @@ window.addEventListener('DOMContentLoaded', () => {
 							p: encryptedClientMessage,
 							c: rd.privateChatTargetId
 						};
-						const encryptedMessageForServer = rd.chat.encryptServerMessage(serverRelayPayload, rd.chat.serverShared);						rd.chat.sendMessage(encryptedMessageForServer);
-						addMsg(messageContent, false, 'image_private');
+						const encryptedMessageForServer = rd.chat.encryptServerMessage(serverRelayPayload, rd.chat.serverShared);
+						rd.chat.sendMessage(encryptedMessageForServer);
+						addMsg(messageContent, false, 'image_private', null, { ...meta, pt: rd.privateChatTargetId });
 					} else {
 						addSystemMsg(`${t('system.private_message_failed', 'Cannot send private message to')} ${rd.privateChatTargetName}. ${t('system.user_not_connected', 'User might not be fully connected.')}`)
 					}
 				} else {
 					// 公共频道图片消息发送
 					// Send image message to public channel
-					rd.chat.sendChannelMessage('image', messageContent);
-					addMsg(messageContent, false, 'image');
+					rd.chat.sendChannelMessage('image', messageContent, extra);
+					addMsg(messageContent, false, 'image', null, meta);
 				}
 				
 				imagePasteHandler.clearImages(); // 清除所有图片预览
@@ -249,7 +271,8 @@ window.addEventListener('DOMContentLoaded', () => {
 						const clientMessagePayload = {
 							a: 'm',
 							t: 'text_private',
-							d: text
+							d: text,
+							...extra
 						};
 						const encryptedClientMessage = rd.chat.encryptClientMessage(clientMessagePayload, targetClient.shared);
 						const serverRelayPayload = {
@@ -258,17 +281,19 @@ window.addEventListener('DOMContentLoaded', () => {
 							c: rd.privateChatTargetId
 						};
 						const encryptedMessageForServer = rd.chat.encryptServerMessage(serverRelayPayload, rd.chat.serverShared);
-						rd.chat.sendMessage(encryptedMessageForServer);					addMsg(text, false, 'text_private');
+						rd.chat.sendMessage(encryptedMessageForServer);
+						addMsg(text, false, 'text_private', null, { ...meta, pt: rd.privateChatTargetId });
 					} else {
 						addSystemMsg(`${t('system.private_message_failed', 'Cannot send private message to')} ${rd.privateChatTargetName}. ${t('system.user_not_connected', 'User might not be fully connected.')}`)
 					}
 				} else {
 					// 公共频道消息发送
 					// Send public message
-					rd.chat.sendChannelMessage('text', text);
-					addMsg(text);				}
+					rd.chat.sendChannelMessage('text', text, extra);
+					addMsg(text, false, 'text', null, meta);				}
 			}
 			
+			clearQuote();
 			// 清空输入框并触发 input 事件
 			// Clear input and trigger input event
 			input.innerHTML = ''; // 清空输入框内容 / Clear input field content

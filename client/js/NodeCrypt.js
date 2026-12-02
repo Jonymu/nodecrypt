@@ -76,13 +76,15 @@ class NodeCrypt {
 
 	// Set user credentials (username, channel, password)
 	// 设置用户凭证（用户名、频道、密码）
-	setCredentials(username, channel, password) {
+	setCredentials(username, channel, password, avatar) {
 		this.logEvent('setCredentials');
 		try {
 			this.credentials = {
 				username: username,
 				channel: sha256(channel),
-				password: sha256(password)
+				password: sha256(password),
+				// 自定义头像只发给同房间成员（走已有的端到端加密通道）
+				avatar: typeof avatar === 'string' ? avatar : ''
 			}
 		} catch (error) {
 			this.logEvent('setCredentials', error, 'error');
@@ -308,7 +310,8 @@ class NodeCrypt {
 					a: 'c',
 					p: this.encryptClientMessage({
 						a: 'u',
-						p: this.credentials.username
+						p: this.credentials.username,
+						av: this.credentials.avatar || ''
 					}, this.channel[serverDecrypted.c].shared),
 					c: serverDecrypted.c
 				}, this.serverShared))
@@ -329,7 +332,8 @@ class NodeCrypt {
 					try {
 						this.callbacks.onClientSecured({
 							clientId: serverDecrypted.c,
-							username: this.channel[serverDecrypted.c].username
+							username: this.channel[serverDecrypted.c].username,
+							avatar: this.isString(clientDecrypted.av) ? clientDecrypted.av : ''
 						})
 					} catch (error) {
 						this.logEvent('onMessage-client-secured-callback', error, 'error')
@@ -346,7 +350,10 @@ class NodeCrypt {
 							clientId: serverDecrypted.c,
 							username: this.channel[serverDecrypted.c].username,
 							type: clientDecrypted.t,
-							data: clientDecrypted.d
+							data: clientDecrypted.d,
+							mid: this.isString(clientDecrypted.i) ? clientDecrypted.i : null,
+							quote: this.isObject(clientDecrypted.q) ? clientDecrypted.q : null,
+							mentions: this.isArray(clientDecrypted.mn) ? clientDecrypted.mn : null
 						})
 					} catch (error) {
 						this.logEvent('onMessage-client-message-callback', error, 'error')
@@ -485,7 +492,7 @@ class NodeCrypt {
 
 	// Send a message to all channels
 	// 向所有频道发送消息
-	sendChannelMessage(type, data) {
+	sendChannelMessage(type, data, extra) {
 		if (this.serverShared) {
 			try {
 				let payloads = {};
@@ -494,7 +501,8 @@ class NodeCrypt {
 						payloads[clientId] = this.encryptClientMessage({
 							a: 'm',
 							t: type,
-							d: data
+							d: data,
+							...(this.isObject(extra) ? extra : {})
 						}, this.channel[clientId].shared);
 						if (payloads[clientId].length === 0) {
 							return (false)
@@ -521,7 +529,7 @@ class NodeCrypt {
 
 	// Send an end-to-end encrypted message to one specific client
 	// 向指定客户端发送端到端加密消息（点对点，不广播给其他成员）
-	sendDirectMessage(clientId, type, data) {
+	sendDirectMessage(clientId, type, data, extra) {
 		if (!this.serverShared || !clientId) return false;
 		try {
 			const target = this.channel[clientId];
@@ -529,7 +537,8 @@ class NodeCrypt {
 			const payload = this.encryptClientMessage({
 				a: 'm',
 				t: type,
-				d: data
+				d: data,
+				...(this.isObject(extra) ? extra : {})
 			}, target.shared);
 			if (!payload) return false;
 			const message = this.encryptServerMessage({

@@ -2,11 +2,15 @@
 // NodeCrypt 网页客户端的房间管理逻辑
 
 import {
-	createAvatarSVG
+	createAvatarSVG,
+	applyAvatar,
+	getCustomAvatar,
+	setCustomAvatar
 } from './util.avatar.js';
 import {
 	renderChatArea,
 	addSystemMsg,
+	applyRemoteRecall,
 	updateChatInputStyle
 } from './chat.js';
 import {
@@ -23,6 +27,7 @@ import {
 import { t } from './util.i18n.js';
 import {
 	loadRoom,
+	loadLatestRoom,
 	scheduleSave,
 	flush as flushHistory
 } from './util.history.js';
@@ -43,6 +48,7 @@ export function getNewRoomData() {
 		prevUserList: [],
 		knownUserIds: new Set(),
 		unreadCount: 0,
+		mentionedCount: 0,
 		privateChatTargetId: null,
 		privateChatTargetName: null
 	}
@@ -56,6 +62,7 @@ export function switchRoom(index) {
 	activeRoomIndex = index;
 	const rd = roomsData[index];
 	if (typeof rd.unreadCount === 'number') rd.unreadCount = 0;
+	if (typeof rd.mentionedCount === 'number') rd.mentionedCount = 0;
 	const sidebarUsername = document.getElementById('sidebar-username');
 	if (sidebarUsername) sidebarUsername.textContent = rd.myUserName;
 	setSidebarAvatar(rd.myUserName);
@@ -70,12 +77,7 @@ export function switchRoom(index) {
 // 设置侧边栏头像
 export function setSidebarAvatar(userName) {
 	if (!userName) return;
-	const svg = createAvatarSVG(userName);
-	const el = $id('sidebar-user-avatar');
-	if (el) {
-		const cleanSvg = svg.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-		el.innerHTML = cleanSvg
-	}
+	applyAvatar($id('sidebar-user-avatar'), userName);
 }
 
 // Render the room list
@@ -90,7 +92,11 @@ export function renderRooms(activeId = 0) {
 		});
 		const safeRoomName = escapeHTML(rd.roomName);
 		let unreadHtml = '';
-		if (rd.unreadCount && i !== activeId) {
+		if (rd.mentionedCount && i !== activeId) {
+			// 被 @ 时优先显示提醒样式，数字仍是未读数
+			const n = rd.unreadCount || rd.mentionedCount;
+			unreadHtml = `<span class="room-unread-badge room-mention-badge">@${n>99?'99':n}</span>`
+		} else if (rd.unreadCount && i !== activeId) {
 			unreadHtml = `<span class="room-unread-badge">${rd.unreadCount>99?'99+':rd.unreadCount}</span>`
 		}
 		div.innerHTML = `<div class="info"><div class="title">#${safeRoomName}</div></div>${unreadHtml}`;
@@ -105,8 +111,12 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 	newRd.roomName = roomName;
 	newRd.myUserName = userName;
 	newRd.password = password;
+	// 记住最近一次用的昵称：设置/头像/通知都用它
+	try {
+		localStorage.setItem('nodecrypt_last_user', userName);
+	} catch (error) { /* ignore */ }
 	// 恢复上次的聊天记录（只在本机），进入房间后立刻能看到之前的对话
-	const saved = loadRoom(roomName, userName);
+	const saved = loadRoom(roomName, userName) || loadLatestRoom(roomName);
 	if (saved && Array.isArray(saved.messages) && saved.messages.length) {
 		newRd.messages = saved.messages.slice();
 	}
@@ -146,7 +156,7 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 		onClientMessage: (msg) => handleClientMessage(idx, msg)
 	};
 	const chatInst = new window.NodeCrypt(window.config, callbacks);
-	chatInst.setCredentials(userName, roomName, password);
+	chatInst.setCredentials(userName, roomName, password, getCustomAvatar(userName));
 	chatInst.connect();
 	roomsData[idx].chat = chatInst
 }
@@ -187,6 +197,8 @@ export function handleClientList(idx, list, selfId) {
 export function handleClientSecured(idx, user) {
 	const rd = roomsData[idx];
 	if (!rd) return;
+	// 对方发了头像就记在本机，之后聊天/成员列表都能用上
+	if (user.avatar) setCustomAvatar(user.userName, user.avatar);
 	rd.userMap[user.clientId] = user;
 	const existingUserIndex = rd.userList.findIndex(u => u.clientId === user.clientId);
 	if (existingUserIndex === -1) {
@@ -207,7 +219,8 @@ export function handleClientSecured(idx, user) {
 		const msg = `${name} ${t('system.joined', 'joined the conversation')}`;
 		rd.messages.push({
 			type: 'system',
-			text: msg
+			text: msg,
+			timestamp: Date.now()
 		});
 		scheduleSave(rd);
 		if (activeRoomIndex === idx) addSystemMsg(msg, true);
@@ -237,7 +250,8 @@ export function handleClientLeft(idx, clientId) {
 	const msg = `${name} ${t('system.left', 'left the conversation')}`;
 	rd.messages.push({
 		type: 'system',
-		text: msg
+		text: msg,
+		timestamp: Date.now()
 	});
 	scheduleSave(rd);
 	if (activeRoomIndex === idx) addSystemMsg(msg, true);
@@ -271,6 +285,28 @@ export function handleClientMessage(idx, msg) {
 
 	// Prevent processing own messages unless it's a private message sent to oneself
 	if (msg.clientId === newRd.myId && msg.userName === newRd.myUserName && !msg.type.includes('_private')) {
+		return;
+	}
+
+	// 头像更新：对方换了头像，记在本机并刷新成员列表
+	if (msg.type === 'avatar') {
+		const sender = msg.userName || (newRd.userMap[msg.clientId] && newRd.userMap[msg.clientId].userName);
+		if (newRd.userMap[msg.clientId]) {
+			newRd.userMap[msg.clientId].avatar = msg.data;
+		}
+		if (sender) setCustomAvatar(sender, msg.data);
+		if (activeRoomIndex === idx) {
+			renderUserList(false);
+			renderChatArea();
+		}
+		return;
+	}
+
+	// 撤回：把对应那条消息标成「已撤回」，不新增一条消息
+	// Recall: mark the original message instead of appending a new one
+	if (msg.type === 'recall') {
+		const targetMid = msg.data && msg.data.mid;
+		if (targetMid) applyRemoteRecall(targetMid, idx);
 		return;
 	}
 
@@ -343,6 +379,13 @@ export function handleClientMessage(idx, msg) {
 		realUserName = newRd.userMap[msg.clientId].userName || newRd.userMap[msg.clientId].username || newRd.userMap[msg.clientId].name;
 	}
 
+	// @ 提醒：消息里点了我的名字就高亮并单独提醒
+	// Mentions: highlight and notify when my own name was mentioned
+	const mentions = Array.isArray(msg.mentions) ? msg.mentions : [];
+	const mentionedMe = !!newRd.myUserName && mentions.some(
+		(name) => String(name).toLowerCase() === String(newRd.myUserName).toLowerCase()
+	);
+
 	// Add message to messages array for chat history
 	roomsData[idx].messages.push({
 		type: 'other',
@@ -350,7 +393,10 @@ export function handleClientMessage(idx, msg) {
 		userName: realUserName,
 		avatar: realUserName,
 		msgType: msgType,
-		timestamp: Date.now()
+		timestamp: Date.now(),
+		mid: msg.mid || null,
+		quote: msg.quote || null,
+		mention: mentionedMe
 	});
 
 	scheduleSave(newRd);
@@ -358,16 +404,24 @@ export function handleClientMessage(idx, msg) {
 	// Only add message to chat display if it's for the active room
 	if (activeRoomIndex === idx) {
 		if (window.addOtherMsg) {
-			window.addOtherMsg(msg.data, realUserName, realUserName, false, msgType);
+			window.addOtherMsg(msg.data, realUserName, realUserName, false, msgType, null, {
+				mid: msg.mid || null,
+				quote: msg.quote || null,
+				mention: mentionedMe
+			});
 		}
 	} else {
 		roomsData[idx].unreadCount = (roomsData[idx].unreadCount || 0) + 1;
+		if (mentionedMe) roomsData[idx].mentionedCount = (roomsData[idx].mentionedCount || 0) + 1;
+		renderRooms(activeRoomIndex);
+	}
+	if (mentionedMe && activeRoomIndex !== idx) {
 		renderRooms(activeRoomIndex);
 	}
 
 	const notificationMsgType = msgType.includes('_private') ? `private ${msgType.split('_')[0]}` : msgType;
 	if (window.notifyMessage) {
-		window.notifyMessage(newRd.roomName, notificationMsgType, msg.data, realUserName);
+		window.notifyMessage(newRd.roomName, mentionedMe ? 'mention' : notificationMsgType, msg.data, realUserName);
 	}
 }
 
@@ -414,6 +468,24 @@ export function exitRoom() {
 }
 
 export { roomsData, activeRoomIndex };
+
+// 供设置面板等模块拿到当前所有房间连接（头像广播用）
+window.__nodecryptRooms = roomsData;
+
+// 当前房间用的昵称：头像按名字存在本机，多开房间时不能改错人
+// The nickname of the active room, so multi-room sessions edit the right avatar
+window.__nodecryptMyName = () => {
+	const rd = roomsData[activeRoomIndex];
+	return (rd && rd.myUserName) || '';
+};
+
+// 换头像后刷新能看到头像的地方（侧边栏 / 成员列表 / 聊天气泡）
+window.__nodecryptRefreshAvatars = (name) => {
+	const who = name || window.__nodecryptMyName();
+	if (who) setSidebarAvatar(who);
+	renderUserList(false);
+	renderChatArea();
+};
 
 // Listen for sidebar username update event
 // 监听侧边栏用户名更新事件

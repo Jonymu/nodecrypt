@@ -14,7 +14,7 @@
 
 import { roomsData, activeRoomIndex } from './room.js';
 import { addSystemMsg } from './chat.js';
-import { createAvatarSVG } from './util.avatar.js';
+import { avatarHTML } from './util.avatar.js';
 import { escapeHTML } from './util.string.js';
 import { $, $id } from './util.dom.js';
 import { t } from './util.i18n.js';
@@ -90,6 +90,7 @@ const state = {
 	sfuWatchTimer: null,     // 卡流检测定时器
 	sfuStalling: false,      // 卡流检测进行中
 	remoteStreams: new Map(),// clientId -> MediaStream（SFU 下音视频分开到达，需要合并）
+	peerMedia: new Map(),    // clientId -> { muted, camOff }（对方麦克风/摄像头状态）
 };
 
 /* ------------------------------------------------------------------ */
@@ -216,7 +217,7 @@ function peerNameOf(user, fallback = '') {
 
 function safeAvatar(name) {
 	try {
-		return createAvatarSVG(name || 'Anonymous').replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+		return avatarHTML(name || 'Anonymous').replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
 	} catch (error) {
 		return '';
 	}
@@ -277,6 +278,34 @@ function canReach(clientId) {
 	return !!(ch && ch.shared && ch.username);
 }
 
+// 自己的麦克风/摄像头状态：静音和关摄像头都要让房间里的人看到
+// Our mic/camera state, so everyone in the call sees the same badges
+function mediaState() {
+	return { muted: !!state.muted, camOff: !!state.camOff };
+}
+
+function sendMediaState(toId) {
+	if (!toId) return;
+	signal('media', mediaState(), toId);
+}
+
+function broadcastMediaState() {
+	state.participants.forEach((participant, clientId) => {
+		if (clientId === myId()) return;
+		if (!canReach(clientId)) return;
+		sendMediaState(clientId);
+	});
+}
+
+function onMediaState(clientId, payload) {
+	state.peerMedia.set(clientId, { muted: !!(payload && payload.muted), camOff: !!(payload && payload.camOff) });
+	const tile = state.tiles.get(clientId);
+	if (tile) {
+		updateTileVideo(tile);
+		updateTileFlags(tile);
+	}
+}
+
 export function handleIncomingSignal(idx, clientId, userName, data) {
 	if (idx !== activeRoomIndex) return;
 	if (!data || typeof data !== 'object' || !data.kind) return;
@@ -320,6 +349,8 @@ export function handleIncomingSignal(idx, clientId, userName, data) {
 			return onSfuStart(clientId, data);
 		case 'sfu-pub':
 			return onSfuPublication(clientId, name, data);
+		case 'media':
+			return onMediaState(clientId, payload);
 		default:
 			return;
 	}
@@ -749,6 +780,7 @@ function onRoster(clientId, data) {
 }
 
 function onPeerJoined(clientId, name, payload) {
+	sendMediaState(clientId);
 	if (!inCall()) return;
 	if (payload && payload.sessionId && payload.sessionId !== state.sessionId) return;
 	const joinedId = (payload && payload.clientId) || clientId;
@@ -1652,6 +1684,14 @@ function ensureTile(clientId, name, isLocal) {
 	el.innerHTML = `
 		<video autoplay playsinline ${isLocal ? 'muted' : ''}></video>
 		<div class="nc-call-tile-avatar">${safeAvatar(name)}</div>
+		<div class="nc-call-tile-flags">
+			<span class="nc-flag nc-flag-mic nc-call-hidden" title="">
+				<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-11 5.7"/><path d="M5 10v2a7 7 0 0 0 1.4 4.2"/><line x1="3" y1="3" x2="21" y2="21"/></svg>
+			</span>
+			<span class="nc-flag nc-flag-cam nc-call-hidden" title="">
+				<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/><line x1="3" y1="3" x2="21" y2="21"/></svg>
+			</span>
+		</div>
 		<div class="nc-call-tile-bottom">
 			<span class="nc-call-tile-name"></span>
 			<span class="nc-call-tile-state"></span>
@@ -1661,9 +1701,13 @@ function ensureTile(clientId, name, isLocal) {
 		el,
 		video: el.querySelector('video'),
 		avatar: el.querySelector('.nc-call-tile-avatar'),
+		flagsEl: el.querySelector('.nc-call-tile-flags'),
+		micFlag: el.querySelector('.nc-flag-mic'),
+		camFlag: el.querySelector('.nc-flag-cam'),
 		nameEl: el.querySelector('.nc-call-tile-name'),
 		stateEl: el.querySelector('.nc-call-tile-state'),
 		stream: null,
+		clientId,
 		isLocal
 	};
 	tileObj.nameEl.textContent = name || 'Anonymous';
@@ -1906,10 +1950,35 @@ function playVideo(video) {
 }
 
 function updateTileVideo(tile) {
-	const hasVideo = !!(tile.stream && tile.stream.getVideoTracks().length > 0);
+	const track = tile.stream && tile.stream.getVideoTracks ? tile.stream.getVideoTracks()[0] : null;
+	let hasVideo = !!(track && track.readyState === 'live' && track.enabled);
+	if (tile.isLocal) {
+		// 自己关掉摄像头：显示头像，而不是一块黑屏
+		if (state.camOff) hasVideo = false;
+	} else {
+		const peer = state.peerMedia.get(tile.clientId);
+		if (peer && peer.camOff) hasVideo = false;
+	}
 	const showVideo = state.callType === 'video' && hasVideo;
 	tile.video.classList.toggle('nc-call-hidden', !showVideo);
 	tile.avatar.classList.toggle('nc-call-hidden', showVideo);
+	updateTileFlags(tile);
+}
+
+// 静音/关摄像头的小图标，让房间里所有人都看得到
+// Small mic/camera badges so everyone in the call can see the state
+function updateTileFlags(tile) {
+	if (!tile || !tile.flagsEl) return;
+	const flags = tile.isLocal ? { muted: !!state.muted, camOff: !!state.camOff } : (state.peerMedia.get(tile.clientId) || {});
+	if (tile.micFlag) {
+		tile.micFlag.classList.toggle('nc-call-hidden', !flags.muted);
+		tile.micFlag.title = t('call.mic_off', '已静音');
+	}
+	if (tile.camFlag) {
+		const showCam = !!flags.camOff && state.callType === 'video';
+		tile.camFlag.classList.toggle('nc-call-hidden', !showCam);
+		tile.camFlag.title = t('call.cam_off_short', '摄像头已关闭');
+	}
 }
 
 function updateStageClass() {
@@ -1938,6 +2007,9 @@ function toggleMute() {
 	state.muted = !state.muted;
 	state.localStream.getAudioTracks().forEach(track => { track.enabled = !state.muted; });
 	updateMuteButton();
+	const tile = state.tiles.get(myId());
+	if (tile) updateTileFlags(tile);
+	broadcastMediaState();
 }
 
 function toggleCam() {
@@ -1947,6 +2019,7 @@ function toggleCam() {
 	updateCamButton();
 	const tile = state.tiles.get(myId());
 	if (tile) updateTileVideo(tile);
+	broadcastMediaState();
 }
 
 /* ------------------------------------------------------------------ */
