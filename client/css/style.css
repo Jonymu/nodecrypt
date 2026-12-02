@@ -686,6 +686,7 @@ flex-direction: column;
 
 .chat-input-area {
 	display: flex;
+	flex-wrap: wrap;
 	position: relative;
 	justify-content: center;
 	align-items: flex-end;
@@ -2316,16 +2317,25 @@ h2{
 }
 
 /* 引用条 / Quote bar in the composer */
+.composer-extras {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	flex: 1 1 100%;
+	max-width: 720px;
+	margin: 0 auto 6px;
+}
+
+.composer-extras:empty {
+	display: none;
+}
+
 .composer-quote {
-	position: absolute;
-	left: 30px;
-	right: 30px;
-	bottom: calc(100% + 2px);
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	max-width: 720px;
-	margin: 0 auto;
+	width: 100%;
+	margin: 0;
 	padding: 7px 10px;
 	border-radius: 12px;
 	background: #f4f8fd;
@@ -3205,15 +3215,11 @@ h2{
 
 /* 录音条：和引用条一样浮在输入框上方 */
 .voice-bar {
-	position: absolute;
-	left: 30px;
-	right: 30px;
-	bottom: calc(100% + 2px);
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	max-width: 720px;
-	margin: 0 auto;
+	width: 100%;
+	margin: 0;
 	padding: 8px 12px;
 	border-radius: 12px;
 	background: #fff;

@@ -3,6 +3,7 @@
 
 import { $, $id, on } from './util.dom.js';
 import { t } from './util.i18n.js';
+import { composerExtras } from './util.composer.js';
 
 const MAX_SECONDS = 120;
 const MIN_SECONDS = 0.6;
@@ -35,8 +36,8 @@ function formatDuration(seconds) {
 
 function ensureBar() {
 	if (barEl && document.body.contains(barEl)) return barEl;
-	const area = $('.chat-input-area');
-	if (!area) return null;
+	const host = composerExtras();
+	if (!host) return null;
 	barEl = document.createElement('div');
 	barEl.className = 'voice-bar';
 	barEl.id = 'voice-bar';
@@ -47,7 +48,7 @@ function ensureBar() {
 		<span class="voice-hint" id="voice-hint"></span>
 		<button type="button" class="voice-btn voice-cancel" id="voice-cancel"></button>
 		<button type="button" class="voice-btn voice-send" id="voice-send"></button>`;
-	area.insertBefore(barEl, area.firstChild);
+	host.appendChild(barEl);
 	barEl.querySelector('#voice-cancel').addEventListener('click', () => cancelRecording());
 	barEl.querySelector('#voice-send').addEventListener('click', () => finishRecording(true));
 	return barEl;

@@ -10,7 +10,7 @@
 /* ------------------------------------------------------------------ */
 
 .chat-input-area {
-	flex-wrap: nowrap;
+	flex-wrap: wrap;
 	gap: 6px;
 }
 

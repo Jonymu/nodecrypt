@@ -39,6 +39,12 @@ export function setQuote(msg) {
 	renderQuoteBar();
 	const input = $('.input-message-input');
 	if (input && typeof input.focus === 'function') input.focus();
+	// 引用条出现后聊天区会变矮，保持在底部，别把最后一条挤出去
+	// The quote bar shrinks the chat area; stay pinned to the bottom
+	requestAnimationFrame(() => {
+		const area = document.getElementById('chat-area');
+		if (area) area.scrollTop = area.scrollHeight;
+	});
 }
 
 export function clearQuote() {
@@ -57,10 +63,27 @@ function previewOf(data, msgType) {
 
 let barEl = null;
 
-function ensureQuoteBar() {
-	if (barEl && document.body.contains(barEl)) return barEl;
+// 引用条和录音条共用的容器：输入区里的正常一行，出现时把输入框整体撑高，
+// 不会被聊天区盖住，也不会压住最后一条消息
+// Shared holder for the quote and voice bars: a normal row inside the composer,
+// so the composer grows instead of overlapping the chat
+export function composerExtras() {
 	const area = $('.chat-input-area');
 	if (!area) return null;
+	let host = document.getElementById('composer-extras');
+	if (!host) {
+		host = document.createElement('div');
+		host.className = 'composer-extras';
+		host.id = 'composer-extras';
+		area.insertBefore(host, area.firstChild);
+	}
+	return host;
+}
+
+function ensureQuoteBar() {
+	if (barEl && document.body.contains(barEl)) return barEl;
+	const host = composerExtras();
+	if (!host) return null;
 	barEl = document.createElement('div');
 	barEl.className = 'composer-quote';
 	barEl.id = 'composer-quote';
@@ -78,7 +101,7 @@ function ensureQuoteBar() {
 		</span>
 		<button type="button" class="composer-quote-close" aria-label="cancel">&times;</button>`;
 	// 放进输入区前面，跟着输入框一起显示
-	area.insertBefore(barEl, area.firstChild);
+	host.appendChild(barEl);
 	barEl.querySelector('.composer-quote-close').addEventListener('click', clearQuote);
 	return barEl;
 }

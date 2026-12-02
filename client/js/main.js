@@ -417,6 +417,10 @@ window.addEventListener('DOMContentLoaded', () => {
 	});
 
 
+	// 软键盘弹出/收起时把输入区顶上去，并把输入区的真实高度告诉样式表
+	// Keep the composer above the on-screen keyboard and expose its real height
+	initViewportInsets();
+
 	// 判断是否为移动端
 	// Check if the device is mobile
 	const isMobile = () => window.innerWidth <= 768;
@@ -456,6 +460,53 @@ window.addEventListener('DOMContentLoaded', () => {
 		});
 	}
 });
+
+// 视觉视口 -> CSS 变量：键盘高度 + 输入区高度
+// Visual viewport -> CSS vars: keyboard inset and composer height
+function initViewportInsets() {
+	const root = document.documentElement;
+
+	// 布局变化后如果原本就贴着底部，保持贴底，避免消息被输入区挡住
+	// If we were at the bottom before the layout changed, stay there
+	const keepPinned = () => {
+		const area = document.getElementById('chat-area');
+		if (!area) return;
+		const near = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
+		if (!near) return;
+		requestAnimationFrame(() => {
+			const el = document.getElementById('chat-area');
+			if (el) el.scrollTop = el.scrollHeight;
+		});
+	};
+
+	const viewport = window.visualViewport;
+	if (viewport) {
+		const sync = () => {
+			const kb = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+			root.style.setProperty('--kb-offset', Math.round(kb) + 'px');
+			keepPinned();
+		};
+		viewport.addEventListener('resize', sync);
+		viewport.addEventListener('scroll', sync);
+		sync();
+	}
+	const composer = document.querySelector('.chat-input-area');
+	if (!composer) return;
+	let lastHeight = 0;
+	const syncHeight = () => {
+		const height = Math.round(composer.getBoundingClientRect().height);
+		if (height === lastHeight) return;
+		lastHeight = height;
+		root.style.setProperty('--composer-height', height + 'px');
+		keepPinned();
+	};
+	syncHeight();
+	if (typeof ResizeObserver === 'function') {
+		new ResizeObserver(syncHeight).observe(composer);
+	} else {
+		window.addEventListener('resize', syncHeight);
+	}
+}
 
 // Listen for language change events
 // 监听语言切换事件
