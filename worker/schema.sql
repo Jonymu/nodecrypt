@@ -1,0 +1,59 @@
+-- NodeCrypt 账号模式 schema / Account-mode schema
+-- D1 建库：
+--   wrangler d1 create nodecrypt
+--   wrangler d1 execute nodecrypt --remote --file=worker/schema.sql
+-- 然后把 database_id 填进 wrangler.toml 的 [[d1_databases]]（binding = "DB"）。
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  username_lower TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('direct', 'group')),
+  title TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_members (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members (user_id);
+
+-- 默认云消息：body 为明文；Secret Chat 以后另加 encrypted 表/字段
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  sender_id TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'text',
+  body TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, created_at);
+
+-- 旧的云端历史（房间模式遗留，迁移完成后删除）
+CREATE TABLE IF NOT EXISTS history (
+  id TEXT PRIMARY KEY,
+  ciphertext TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);

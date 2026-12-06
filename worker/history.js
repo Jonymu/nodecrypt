@@ -1,7 +1,7 @@
 // 云端聊天记录（D1）/ Cloud chat history on D1
 //
-// 客户端加密后上传，服务端只按 id 存取密文。绑定 HISTORY_DB 才启用；
-// 建表语句见 worker/history.sql，绑定方式见 wrangler.toml 的注释。
+// 客户端加密后上传，服务端只按 id 存取密文。绑定 DB（D1）才启用；
+// 建表语句见 worker/schema.sql，绑定方式见 wrangler.toml 的注释。
 
 const MAX_BYTES = 300 * 1024;
 const ID_RE = /^[a-f0-9]{64}$/;
@@ -18,7 +18,7 @@ function json(data, status = 200) {
 }
 
 export function historyStatus(env) {
-	return { enabled: !!(env.HISTORY_DB && typeof env.HISTORY_DB.prepare === 'function') };
+	return { enabled: !!(env.DB && typeof env.DB.prepare === 'function') };
 }
 
 function allowWrite(ip) {
@@ -43,7 +43,7 @@ export async function handleHistory(request, env) {
 	if (request.method === 'GET') {
 		const id = url.searchParams.get('id') || '';
 		if (!ID_RE.test(id)) return json({ error: 'bad id' }, 400);
-		const row = await env.HISTORY_DB
+		const row = await env.DB
 			.prepare('SELECT ciphertext, updated_at FROM history WHERE id = ?')
 			.bind(id)
 			.first();
@@ -64,7 +64,7 @@ export async function handleHistory(request, env) {
 		if (!Number.isSafeInteger(updatedAt) || updatedAt <= 0) {
 			return json({ error: 'bad updatedAt' }, 400);
 		}
-		await env.HISTORY_DB.prepare(
+		await env.DB.prepare(
 			'INSERT INTO history (id, ciphertext, updated_at) VALUES (?, ?, ?) ' +
 			'ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at'
 		).bind(String(body.id), ciphertext, updatedAt).run();
@@ -74,7 +74,7 @@ export async function handleHistory(request, env) {
 	if (request.method === 'DELETE') {
 		const id = url.searchParams.get('id') || '';
 		if (!ID_RE.test(id)) return json({ error: 'bad id' }, 400);
-		await env.HISTORY_DB.prepare('DELETE FROM history WHERE id = ?').bind(id).run();
+		await env.DB.prepare('DELETE FROM history WHERE id = ?').bind(id).run();
 		return json({ ok: true });
 	}
 

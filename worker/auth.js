@@ -1,0 +1,208 @@
+// 账号与会话 / Accounts and sessions
+//
+// 用户名 + 密码注册；服务端生成 user_id，密码用 PBKDF2-SHA256 加盐哈希，
+// 会话 token 只存 SHA-256，客户端拿 httpOnly cookie。绑定 DB（D1）才启用。
+
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const PBKDF2_ITERATIONS = 150000;
+const COOKIE = 'nc_session';
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT = 10;
+const authHits = new Map();
+
+function json(data, status = 200, headers = {}) {
+	return new Response(JSON.stringify(data), {
+		status,
+		headers: {
+			'content-type': 'application/json; charset=utf-8',
+			'cache-control': 'no-store',
+			...headers
+		}
+	});
+}
+
+function randomBytes(length) {
+	return crypto.getRandomValues(new Uint8Array(length));
+}
+
+function b64(bytes) {
+	return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
+
+function fromB64(value) {
+	const binary = atob(value);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+	return out;
+}
+
+function b64url(bytes) {
+	return b64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sha256Hex(value) {
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value))));
+	return Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function normalizeUsername(value) {
+	const username = String(value || '').replace(/\s+/g, ' ').trim();
+	if (username.length < 1 || username.length > 32) return null;
+	if (/[\u0000-\u001f\u007f]/.test(username)) return null;
+	return username;
+}
+
+export function validPassword(value) {
+	return typeof value === 'string' && value.length >= 6 && value.length <= 128;
+}
+
+export async function hashPassword(password, salt) {
+	const key = await crypto.subtle.importKey(
+		'raw',
+		new TextEncoder().encode(password),
+		'PBKDF2',
+		false,
+		['deriveBits']
+	);
+	const bits = new Uint8Array(await crypto.subtle.deriveBits(
+		{ name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+		key,
+		256
+	));
+	return b64(bits);
+}
+
+export async function verifyPassword(password, saltB64, hashB64) {
+	const expected = fromB64(hashB64);
+	const actual = fromB64(await hashPassword(password, fromB64(saltB64)));
+	if (actual.length !== expected.length) return false;
+	let diff = 0;
+	for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+	return diff === 0;
+}
+
+function readCookie(request, name) {
+	const header = request.headers.get('cookie') || '';
+	for (const part of header.split(';')) {
+		const index = part.indexOf('=');
+		if (index < 0) continue;
+		if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+	}
+	return '';
+}
+
+function cookieHeader(token, maxAge, secure) {
+	return `${COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}` + (secure ? '; Secure' : '');
+}
+
+async function createSession(env, userId, request) {
+	const token = b64url(randomBytes(32));
+	const now = Date.now();
+	await env.DB.prepare(
+		'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
+	).bind(await sha256Hex(token), userId, now, now + SESSION_MS).run();
+	const secure = new URL(request.url).protocol === 'https:';
+	return { token, cookie: cookieHeader(token, Math.floor(SESSION_MS / 1000), secure) };
+}
+
+export async function requireUser(request, env) {
+	if (!env || !env.DB) return null;
+	const token = readCookie(request, COOKIE);
+	if (!token) return null;
+	const user = await env.DB.prepare(
+		'SELECT u.id AS id, u.username AS username FROM sessions s ' +
+		'JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+	).bind(await sha256Hex(token), Date.now()).first();
+	return user || null;
+}
+
+function allowAuth(ip) {
+	const now = Date.now();
+	if (authHits.size > 1000) authHits.clear();
+	const bucket = authHits.get(ip);
+	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
+		authHits.set(ip, { start: now, count: 1 });
+		return true;
+	}
+	if (bucket.count >= RATE_LIMIT) return false;
+	bucket.count += 1;
+	return true;
+}
+
+async function readJson(request) {
+	try {
+		return await request.json();
+	} catch (error) {
+		return null;
+	}
+}
+
+async function register(request, env) {
+	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
+	const body = await readJson(request);
+	const username = normalizeUsername(body && body.username);
+	if (!username) return json({ error: 'username must be 1-32 characters' }, 400);
+	if (!validPassword(body && body.password)) return json({ error: 'password must be 6-128 characters' }, 400);
+
+	const lower = username.toLowerCase();
+	const existing = await env.DB.prepare('SELECT id FROM users WHERE username_lower = ?').bind(lower).first();
+	if (existing) return json({ error: 'username already taken' }, 409);
+
+	const salt = randomBytes(16);
+	const hash = await hashPassword(body.password, salt);
+	const id = crypto.randomUUID();
+	const now = Date.now();
+	try {
+		await env.DB.prepare(
+			'INSERT INTO users (id, username, username_lower, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+		).bind(id, username, lower, hash, b64(salt), now).run();
+	} catch (error) {
+		return json({ error: 'username already taken' }, 409);
+	}
+
+	const session = await createSession(env, id, request);
+	return json({ user: { id, username } }, 201, { 'set-cookie': session.cookie });
+}
+
+async function login(request, env) {
+	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
+	const body = await readJson(request);
+	const username = normalizeUsername(body && body.username);
+	if (!body || !username || typeof body.password !== 'string') return json({ error: 'bad credentials' }, 400);
+
+	const user = await env.DB.prepare(
+		'SELECT id, username, password_hash, password_salt FROM users WHERE username_lower = ?'
+	).bind(username.toLowerCase()).first();
+	if (!user || !(await verifyPassword(body.password, user.password_salt, user.password_hash))) {
+		return json({ error: 'wrong username or password' }, 401);
+	}
+
+	const session = await createSession(env, user.id, request);
+	return json({ user: { id: user.id, username: user.username } }, 200, { 'set-cookie': session.cookie });
+}
+
+async function logout(request, env) {
+	const token = readCookie(request, COOKIE);
+	if (token) {
+		await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256Hex(token)).run();
+	}
+	return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0, new URL(request.url).protocol === 'https:') });
+}
+
+export async function handleAuth(request, env, url) {
+	if (url.pathname === '/api/auth/status') {
+		return json({ enabled: !!env.DB, registration: !!env.DB });
+	}
+	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
+
+	if (url.pathname === '/api/auth/register' && request.method === 'POST') return register(request, env);
+	if (url.pathname === '/api/auth/login' && request.method === 'POST') return login(request, env);
+	if (url.pathname === '/api/auth/logout' && request.method === 'POST') return logout(request, env);
+	if (url.pathname === '/api/auth/me' && request.method === 'GET') {
+		const user = await requireUser(request, env);
+		return user ? json({ user }) : json({ error: 'unauthorized' }, 401);
+	}
+	return json({ error: 'not found' }, 404);
+}

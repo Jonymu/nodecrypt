@@ -2,6 +2,17 @@
 
 状态：`TODO` 未开始 · `DOING` 进行中 · `DONE` 已完成并验证 · `BLOCKED` 需决策
 
+## P0 · 账号模式（迁移中）
+
+| # | 事项 | 状态 |
+|---|---|---|
+| A1 | D1 schema：users / sessions / chats / chat_members / messages | DONE（`worker/schema.sql`） |
+| A2 | 注册 / 登录 / 登出 / 会话（PBKDF2 + httpOnly cookie） | DONE（`worker/auth.js`） |
+| A3 | 会话、群、消息 API（明文存储、分页） | TODO（下一步） |
+| A4 | 前端：登录、会话列表、群管理、消息同步 | TODO |
+| A5 | 1:1 Secret Chat（E2EE，密文/本机） | TODO |
+| A6 | 移除房间模式与旧云端历史 | TODO |
+
 ## P0 · 安全与运维（自部署/自用，部署者可信）
 
 | # | 事项 | 状态 | 说明 |

@@ -5,6 +5,7 @@ import { trackKind, monthlyLimitBytes, monthOf, bytesForMs, liveBytes, settleExp
 import { monthRange, realtimeBytes } from './sfu-billing.mjs';
 import { kvaultStatus, handleKvaultUpload } from './kvault.js';
 import { historyStatus, handleHistory } from './history.js';
+import { handleAuth } from './auth.js';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -160,6 +161,11 @@ export default {
     // 链接预览：抓取目标网页的 OpenGraph 信息
     if (url.pathname === '/api/unfurl') {
       return handleUnfurl(request);
+    }
+
+    // 账号：注册 / 登录 / 会话
+    if (url.pathname.startsWith('/api/auth/')) {
+      return handleAuth(request, env, url);
     }
 
     // 云端聊天记录（D1）：客户端加密后存取

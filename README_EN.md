@@ -2,6 +2,8 @@
 
 **An open-source end-to-end encrypted chat room** — the server only relays ciphertext and never sees your messages. This project is built for **self-hosting and personal use**, so the deployer is trusted; see "Threat Model" below.
 
+> **Migration in progress**: moving from room-based chat to accounts (username/password, groups, server-stored messages). The current UI is still room-based; the account backend is landing first, the frontend follows in a later stage.
+
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
 ## 🔗 Open Source
@@ -92,9 +94,9 @@ Default ICE: `stun:stun.cloudflare.com:3478`, `stun:stun.l.google.com:19302`.
 Cloud history needs a D1 database (optional; without it the feature stays off):
 
 ```bash
-wrangler d1 create nodecrypt-history
-wrangler d1 execute nodecrypt-history --remote --file=worker/history.sql
-# put database_id into [[d1_databases]] in wrangler.toml and uncomment it
+wrangler d1 create nodecrypt
+wrangler d1 execute nodecrypt --remote --file=worker/schema.sql
+# put database_id into [[d1_databases]] (binding = "DB") in wrangler.toml and uncomment it
 ```
 
 ## 📝 Project Introduction

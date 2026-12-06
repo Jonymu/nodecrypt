@@ -2,6 +2,8 @@
 
 **端到端加密的开源聊天室** —— 服务器只做加密数据的盲转，看不到消息内容。本项目按**自部署、自用**设计，部署者可信；边界见下文「威胁模型」。
 
+> **迁移中**：正在从房间模式切换到账号模式（用户名/密码、群聊、默认云端消息）。当前页面仍是房间模式，账号后端已开始落地，前端会在后续阶段切换。
+
 **[在线体验](https://chat.120985.xyz)** · [English README](README_EN.md) · [ISC License](LICENSE)
 
 ## 🔗 开源项目
@@ -92,9 +94,9 @@ Worker 变量用 `wrangler secret put NAME` 设置；不敏感的项也可写进
 云端历史需要先创建 D1 并绑定（可选，不绑定则功能关闭）：
 
 ```bash
-wrangler d1 create nodecrypt-history
-wrangler d1 execute nodecrypt-history --remote --file=worker/history.sql
-# 把 database_id 填进 wrangler.toml 的 [[d1_databases]] 并取消注释
+wrangler d1 create nodecrypt
+wrangler d1 execute nodecrypt --remote --file=worker/schema.sql
+# 把 database_id 填进 wrangler.toml 的 [[d1_databases]]（binding = "DB"）并取消注释
 ```
 
 ## 📝 项目简介
