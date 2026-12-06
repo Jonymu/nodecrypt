@@ -2,6 +2,14 @@
 
 > 追加式记录；新会话写最上面。只写实际做过的事和真实结果。
 
+## 2026-12-06 · P1a：v2 AEAD/密钥调度 + 单测
+
+- 新增 `client/js/v2/aead.mjs`（**未接入运行时**）：HKDF-SHA256、AES-256-GCM、4B 前缀 + 8B 计数器 nonce、帧 = 计数器 ‖ 密文 ‖ tag、会话密钥不可导出。
+- 新增 `test/v2-aead.test.mjs`（5 个用例）；`package.json` 增加 `npm test`；`ci.yml` 增加测试步骤。
+- 验证：`npm test` 5/5、`npm run build`、`wrangler deploy --dry-run` 通过。
+- 未做：PAKE（CPace/SPAKE2）尚未选型/实现；未接入客户端；无浏览器测试。
+- 分支：`feat/v2-aead-core`。
+
 ## 2026-12-06 · 选择 v2 可验证零知识路线 + 设计草案
 
 **背景**：维护者在“信任部署者（A）”与“可验证零知识（B）”之间选择 **B**。
