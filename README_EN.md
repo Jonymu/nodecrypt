@@ -4,27 +4,17 @@
 
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
-## 🔗 Project Origin
+## 🔗 Open Source
 
-This project started from [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt) by [@shuaiplus](https://github.com/shuaiplus). It is now maintained independently and has diverged noticeably from upstream (SFU group calls, local chat history, UI and interaction changes).
-
-- **No upstream tracking**: there is no sync workflow; upstream changes have to be picked by hand.
-- **Independent releases**: deployment config, CI and the Docker image (`ghcr.io/jonymu/nodecrypt`) target this repository only.
-- **Want a version closer to the original design?** Use the [upstream repository](https://github.com/shuaiplus/nodecrypt).
-
-The cryptographic protocol and the three-layer key design come from upstream — credits to the original author.
+Based on [shuaiplus/nodecrypt](https://github.com/shuaiplus/nodecrypt) and maintained independently; the encryption scheme follows upstream. Upstream changes are not synced automatically.
 
 ## ✨ Features
 
-- **End-to-end encrypted chat**: messages, private chats and call signaling are end-to-end encrypted; the server holds no keys and stores no message content. Built for self-hosting, the deployer is trusted.
-- **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
-- **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation the room cannot see. Private chats are their own thread — never mixed into the room timeline — and are stored locally as well. Messages show avatar and nickname on both sides.
-- **Rich messages**: images, GIFs (kept animated), short videos, voice messages and audio files all play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
-- **Message actions**: recall (quotes of it turn into "message recalled"), quote-reply and @mentions (mentioned messages are highlighted and flagged in the room list); a scroll-to-bottom button whenever you scroll up.
-- **Voice / video calls**: 1:1 calls are direct DTLS-SRTP peer-to-peer; from 3 participants the call switches to an SFU relay so your upload stays at one stream.
-- **Local chat history**: optionally stored in the browser and kept across refreshes and restarts — never uploaded; opening a room from history shows the local copy without connecting.
-- **Room directory**: publish a room on the home page (with or without a password) or keep it private; only rooms with people online are listed.
-- **No account**: join with an anonymous nickname, nothing is registered or persisted.
+- **End-to-end encryption**: messages, private chats and call signaling; the server holds no keys and stores no messages (self-hosted, deployer trusted).
+- **Rooms with a password**: the password participates in key derivation; rooms with different passwords cannot read each other.
+- **Private chat**: its own thread, invisible to the rest of the room, stored locally.
+- **Voice / video calls**: 1:1 P2P; 3–6 participants via SFU, falling back to mesh.
+- **Rich messages and local history**: images/video/voice/files, quotes/recall/@ mentions; optional history in the browser.
 
 ## 🚀 Quick Start
 
@@ -69,86 +59,33 @@ The image runs the Node signaling server in `server/server.js`; it has no SFU re
 
 ## ⚙️ Configuration
 
-### Worker variables / secrets
+Set Worker variables with `wrangler secret put NAME`; non-sensitive values can go into `[vars]` in `wrangler.toml`.
 
-Set with `wrangler secret put NAME`; non-sensitive values can go into `[vars]` in `wrangler.toml`.
-
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `CF_REALTIME_APP_ID` | no | unset | Cloudflare Realtime App ID; without it SFU is off and 3+ calls fall back to mesh |
-| `CF_REALTIME_APP_SECRET` | no | unset | Realtime App Secret, server side only |
-| `SFU_MONTHLY_LIMIT_GB` | no | `1000` | Monthly SFU egress budget in GB; `0`, negative or non-numeric = unlimited |
-| `CF_ACCOUNT_ID` | no | unset | Account ID for billing reconciliation; enabled only together with the token |
-| `CF_API_TOKEN` | no | unset | Needs `Account → Billing → Read` only; pulls Realtime usage daily |
-| `CF_REALTIME_METRIC_MATCH` | no | `realtime` | Keyword used to match the Realtime billing metric |
-
-Notes:
-
-- Missing either SFU secret: `/api/sfu/*` returns 501 and clients fall back to mesh.
-- Missing either billing variable: the daily sync is skipped and the local estimate is used.
-- `SFU_MONTHLY_LIMIT_GB` and `CF_REALTIME_METRIC_MATCH` are not sensitive; `CF_API_TOKEN` must be a secret.
-- The daily cron lives in `wrangler.toml`: `17 3 * * *` (UTC).
-
-### wrangler.toml
-
-| Field | Value | Purpose |
+| Variable | Default | Purpose |
 |---|---|---|
-| `name` | `nodecrypt` | Worker name |
-| `main` | `worker/index.js` | Worker entry |
-| `compatibility_date` | `2024-09-23` | Workers runtime compatibility date |
-| `compatibility_flags` | `["nodejs_compat"]` | Allows `node:crypto` and friends |
-| `[assets]` | `./dist` | Vite output; SPA fallback, Worker first |
-| `[durable_objects]` | `CHAT_ROOM` | Room, directory and quota state |
-| `[[migrations]]` | `v1` | `ChatRoom` uses SQLite-backed storage |
-| `[triggers]` | `17 3 * * *` | Daily billing reconciliation |
+| `CF_REALTIME_APP_ID` / `CF_REALTIME_APP_SECRET` | unset | Cloudflare Realtime credentials; without them SFU is off and falls back to mesh |
+| `SFU_MONTHLY_LIMIT_GB` | `1000` | Monthly SFU egress budget; `0` / negative / non-numeric = unlimited |
+| `CF_ACCOUNT_ID` / `CF_API_TOKEN` | unset | Billing reconciliation; the token needs Billing Read only |
+| `CF_REALTIME_METRIC_MATCH` | `realtime` | Keyword matching the Realtime billing metric |
 
-### Browser-local configuration
+- Daily reconciliation cron: `17 3 * * *` (UTC), see `wrangler.toml`.
+- Over budget, new SFU sessions/subscriptions return 503 and clients fall back to mesh; ongoing calls continue.
+
+Browser-local configuration:
 
 | Key | Default | Purpose |
 |---|---|---|
-| `settings` | see below | Notifications, sound, theme, language, link previews |
-| `nodecrypt_ice_servers` | two public STUN servers | Custom ICE/TURN; an array **replaces** the defaults |
-| `nodecrypt_history_v1` | empty | Local history; 120 messages / ~120KB per room / 20 rooms |
-| `nodecrypt_avatars_v1` | empty | Custom avatars, up to 40 |
-| `nodecrypt_last_user` | empty | Last used nickname |
-| `nodecrypt_server_key` | — | Legacy, written but never read |
+| `settings` | notify/sound=false, theme=theme1, linkPreview=true | Language follows the browser |
+| `nodecrypt_ice_servers` | two public STUN servers | Custom ICE/TURN; an array replaces the defaults |
+| `nodecrypt_history_v1` | empty | Local history, 120 messages / ~120KB per room / 20 rooms |
 
-`settings` defaults: `notify=false`, `sound=false`, `theme=theme1`, `linkPreview=true`, language follows the browser.
-
-Default ICE:
-
-```js
-[
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' }
-]
-```
-
-### Fixed limits (code constants)
-
-| Limit | Value |
-|---|---|
-| Relay frame | 8 MB (all recipients' ciphertext included) |
-| Inline media source | image 8 MB / video 3 MB / audio 5 MB |
-| Call participants | 6 |
-| Nickname / room / password | 15 characters |
-| Public directory | 200 rooms / 30-day TTL |
-| SFU track accounting cap | 4 hours |
-| SFU session creation | 10 per minute per IP |
-| `/api/unfurl` | 30 per minute per IP (per isolate) |
-
-> These are code constants, not environment variables.
+Default ICE: `stun:stun.cloudflare.com:3478`, `stun:stun.l.google.com:19302`.
 
 ## 📝 Project Introduction
 
-NodeCrypt is an end-to-end encrypted chat system built for **self-hosting and personal use**: the deployer is trusted, the server holds no keys and stores no message content. It protects against network observers, middleboxes and people outside the room — not against the deployer. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
+NodeCrypt is an end-to-end encrypted chat room built for **self-hosting and personal use**: encryption and decryption happen in the client, the server only relays ciphertext and holds no keys or messages. It protects against network observers, middleboxes and people outside the room — not against the deployer.
 
-### System Architecture
-
-- **Frontend**: ES6+ modular JavaScript, no framework
-- **Backend**: Cloudflare Workers + Durable Objects
-- **Transport**: WebSocket, bidirectional in real time
-- **Build**: Vite
+- Frontend: native ES modules + Vite; backend: Cloudflare Workers + Durable Objects; transport: WebSocket.
 
 ## 🔐 End-to-End Encryption Architecture
 
@@ -202,54 +139,7 @@ This project is built for **self-hosting and personal use**: the deployer is the
 
 Bottom line: this is a tool for self-hosting and personal/small-group use. The room password is a door threshold that keeps out people who know the room name; **do not treat it as protection against the deployer or host** — the browser client is served by the same server, and no protocol can remove that.
 
-## 🔄 Complete Encryption Flow
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as Server
-    participant O as Other Clients
-
-    Note over C,S: Phase 1: Server key exchange (RSA-2048)
-    C->>S: WebSocket connection
-    S->>C: RSA-2048 public key
-
-    Note over C,S: Phase 2: Client-server key exchange (P-384 ECDH)
-    C->>S: P-384 ECDH public key
-    S->>C: P-384 public key + RSA signature
-    Note over C: Verify signature and derive AES-256 key
-    Note over S: Derive AES-256 key from P-384 ECDH
-
-    Note over C,S: Phase 3: Room authentication
-    C->>S: Join request (room hash, AES-256 encrypted)
-    Note over S: Add client to room/channel
-    S->>C: Member list (other client IDs, encrypted)
-
-    Note over C,O: Phase 4: Inter-client key exchange (Curve25519)
-    Note over C: Generate a Curve25519 key pair per member
-    C->>S: Curve25519 public key bundle (AES-256 encrypted)
-    S->>O: Forward client C's public key
-    O->>S: Return other clients' Curve25519 public keys
-    S->>C: Forward other clients' public keys
-
-    Note over C,O: Phase 5: Password-enhanced key derivation
-    Note over C: Client key = ECDH_Curve25519(own private, peer public) XOR SHA256(password)
-    Note over O: Client key = ECDH_Curve25519(own private, peer public) XOR SHA256(password)
-
-    Note over C,O: Phase 6: Identity authentication
-    C->>S: Username (ChaCha20 encrypted with client key)
-    S->>O: Forward encrypted username
-    O->>S: Username (ChaCha20 encrypted with client key)
-    S->>C: Forward encrypted username
-    Note over C,O: Both clients now verify each other's identity
-
-    Note over C,O: Phase 7: Secure message transmission (double layer)
-    Note over C: 1. ChaCha20(message)<br/>2. AES-256(transport wrapper)
-    C->>S: Double-layer encrypted message
-    Note over S: Decrypt AES-256 transport layer<br/>Extract ChaCha20 payload<br/>Cannot decrypt the content
-    S->>O: Forward ChaCha20 payload
-    Note over O: Decrypt AES-256 transport layer<br/>ChaCha20 yields the message
-```
+Full sequence diagram: [`docs/security/ENCRYPTION-FLOW.md`](docs/security/ENCRYPTION-FLOW.md) (Chinese).
 
 ## 📞 Voice / Video Calls
 
@@ -297,7 +187,7 @@ The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.j
 
 #### Usage budget
 
-SFU media bypasses the Worker, so usage is estimated from subscribed track-seconds (video 1.2 Mbps, audio 64 kbps). It is approximate and only a spending guard. See "Configuration" above for every variable, default and fixed limit.
+SFU media bypasses the Worker, so usage is estimated from subscribed track-seconds (video 1.2 Mbps, audio 64 kbps). It is approximate and only a spending guard. See "Configuration" above for the variables and defaults.
 
 - The default is **1000 GB/month** (the Realtime free tier). Set `SFU_MONTHLY_LIMIT_GB` to change it, or `0` to disable the cap:
 

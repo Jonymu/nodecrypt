@@ -4,27 +4,17 @@
 
 **[在线体验](https://chat.120985.xyz)** · [English README](README_EN.md) · [ISC License](LICENSE)
 
-## 🔗 项目来源
+## 🔗 开源项目
 
-本项目源自 [shuaiplus/NodeCrypt](https://github.com/shuaiplus/nodecrypt)（作者 [@shuaiplus](https://github.com/shuaiplus)），在此基础上独立维护，已与上游明显分叉（多人通话 SFU 中转、本地聊天记录、界面与交互调整等）。
-
-- 不跟随上游：没有同步流程，上游改动需手动挑选合入。
-- 独立发布：部署配置、CI、Docker 镜像（`ghcr.io/jonymu/nodecrypt`）都只针对本仓库。
-- 想用接近原始设计的版本，请访问[上游仓库](https://github.com/shuaiplus/nodecrypt)。
-
-加密协议与三层密钥体系沿用上游方案，向原作者致谢。
+基于 [shuaiplus/nodecrypt](https://github.com/shuaiplus/nodecrypt) 修改，独立维护；加密协议沿用上游方案，向原作者致谢。上游改动不自动同步。
 
 ## ✨ 功能特性
 
-- **端到端加密聊天**：消息、私聊、通话信令全程端到端加密，服务器不持有密钥、不存储消息内容。项目按自部署/自用设计，部署者可信。
-- **房间 + 密码**：房间密码参与密钥派生，密码不同的房间互相解不开。
-- **私聊**：点头像即可开一对一端到端加密对话，房间内其他成员完全看不到；私聊是独立会话，不跟房间消息混在一起，也单独存在本机。消息两侧都带头像和昵称。
-- **富消息**：图片、动图（GIF 保持动画）、小视频、语音消息和音频文件都直接显示在聊天里，点开就能看、能听；其它文件批量分片传输。另有表情、自定义头像、可点击的链接与预览卡片、多套主题、中英双语界面。
-- **消息操作**：撤回（引用它的地方同步变成「消息已撤回」）、引用回复、@ 提醒（被 @ 时高亮并在房间列表打标记）；聊天记录可随时回到最底部。
-- **语音 / 视频通话**：1 对 1 为 DTLS-SRTP 点对点直连；3 人起自动切到 SFU 中转，上行恒为 1 路。
-- **本地聊天记录**：可选存在浏览器里，刷新或重开浏览器都还在，数据不上传；点历史房间先看本机副本，不连接服务器。
-- **房间目录**：房间可以公开到首页供人发现（可设密码，也可完全公开），首页只列出**当前有人在**的房间，默认保持私密。
-- **无需账号**：匿名昵称进房，不注册、不落库。
+- **端到端加密**：消息、私聊、通话信令；服务器不持有密钥、不存储消息（自部署自用，部署者可信）。
+- **房间 + 密码**：密码参与密钥派生，密码不同的房间互相解不开。
+- **私聊**：独立线程，房间其他人看不到，本机单独保存。
+- **语音 / 视频通话**：2 人 P2P 直连；3–6 人 SFU 中转，失败回退 mesh。
+- **富消息与本地记录**：图片/视频/语音/文件、引用/撤回/@ 提醒；聊天记录可选存在浏览器。
 
 ## 🚀 快速开始
 
@@ -67,88 +57,35 @@ docker run -d --name nodecrypt -p 80:80 nodecrypt
 
 镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh），也没有房间目录和链接预览（这两项依赖 Worker 的 `/api/*`，界面里会提示不可用，其余功能不受影响）。推送到 `main` 会自动构建镜像（也可在 Actions 里手动运行 `Docker Build and Push`），也可以直接用预构建版本 `ghcr.io/jonymu/nodecrypt`。
 
-## ⚙️ 配置项与默认值
+## ⚙️ 配置
 
-### Worker 变量 / Secrets
+Worker 变量用 `wrangler secret put NAME` 设置；不敏感的项也可写进 `wrangler.toml` 的 `[vars]`。
 
-用 `wrangler secret put NAME` 设置；不敏感的项也可以写进 `wrangler.toml` 的 `[vars]`。
-
-| 变量 | 必填 | 默认值 | 作用 |
-|---|---|---|---|
-| `CF_REALTIME_APP_ID` | 否 | 未设置 | Cloudflare Realtime App ID；不设置则 SFU 关闭，3 人以上回退 mesh |
-| `CF_REALTIME_APP_SECRET` | 否 | 未设置 | Realtime App Secret，只留在服务端 |
-| `SFU_MONTHLY_LIMIT_GB` | 否 | `1000` | SFU 月度 egress 预算（GB）；`0`、负数或非数字 = 不限制 |
-| `CF_ACCOUNT_ID` | 否 | 未设置 | 账单校准用的账户 ID；与 token 同时设置才启用 |
-| `CF_API_TOKEN` | 否 | 未设置 | 只需要 `Account → Billing → Read` 权限，用于每日拉取 Realtime 用量 |
-| `CF_REALTIME_METRIC_MATCH` | 否 | `realtime` | 账单记录里匹配 Realtime 计费项的关键字 |
-
-说明：
-
-- SFU 的两个 secret 缺任意一个：`/api/sfu/*` 返回 501，前端自动回退 mesh。
-- 账单校准的两个变量缺任意一个：跳过每日同步，只用本地估算。
-- `SFU_MONTHLY_LIMIT_GB` 与 `CF_REALTIME_METRIC_MATCH` 不敏感，放 `[vars]` 更直观；`CF_API_TOKEN` 必须用 secret。
-- 每日校准 cron 定义在 `wrangler.toml`：`17 3 * * *`（UTC）。
-
-### wrangler.toml
-
-| 字段 | 值 | 说明 |
+| 变量 | 默认值 | 说明 |
 |---|---|---|
-| `name` | `nodecrypt` | Worker 名称 |
-| `main` | `worker/index.js` | Worker 入口 |
-| `compatibility_date` | `2024-09-23` | Workers 运行时兼容日期 |
-| `compatibility_flags` | `["nodejs_compat"]` | 允许 `node:crypto` 等内建模块 |
-| `[assets]` | `./dist` | Vite 构建产物；SPA fallback，Worker 优先 |
-| `[durable_objects]` | `CHAT_ROOM` | 房间、目录、流量额度的状态 |
-| `[[migrations]]` | `v1` | `ChatRoom` 使用 SQLite 存储类 |
-| `[triggers]` | `17 3 * * *` | 每日账单校准 |
+| `CF_REALTIME_APP_ID` / `CF_REALTIME_APP_SECRET` | 未设置 | Cloudflare Realtime 凭据；缺一个则 SFU 关闭，回退 mesh |
+| `SFU_MONTHLY_LIMIT_GB` | `1000` | SFU 月度 egress 预算；`0` / 负数 / 非数字 = 不限制 |
+| `CF_ACCOUNT_ID` / `CF_API_TOKEN` | 未设置 | 账单校准；token 只需 Billing Read，两个都设才启用 |
+| `CF_REALTIME_METRIC_MATCH` | `realtime` | 账单里匹配 Realtime 计费项的关键字 |
 
-### 浏览器本地配置
+- 每日校准 cron：`17 3 * * *`（UTC），见 `wrangler.toml`。
+- 超过预算后新 SFU 会话/订阅返回 503，前端回退 mesh；已有通话不中断。
+
+浏览器本地配置：
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
-| `settings` | 见下 | 通知、声音、主题、语言、链接预览 |
-| `nodecrypt_ice_servers` | 两个公共 STUN | 自定义 ICE/TURN；写入数组会**替换**默认值 |
-| `nodecrypt_history_v1` | 空 | 本地聊天记录；每房间 120 条 / 约 120KB / 最多 20 个房间 |
-| `nodecrypt_avatars_v1` | 空 | 自定义头像，最多 40 个 |
-| `nodecrypt_last_user` | 空 | 上次使用的昵称 |
-| `nodecrypt_server_key` | — | 历史遗留，只写不读 |
+| `settings` | notify/sound=false，theme=theme1，linkPreview=true | 语言跟随浏览器 |
+| `nodecrypt_ice_servers` | 两个公共 STUN | 自定义 ICE/TURN；写入数组会替换默认值 |
+| `nodecrypt_history_v1` | 空 | 本地记录，每房间 120 条 / 约 120KB / 最多 20 房间 |
 
-`settings` 默认：`notify=false`、`sound=false`、`theme=theme1`、`linkPreview=true`，语言跟随浏览器。
-
-默认 ICE：
-
-```js
-[
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' }
-]
-```
-
-### 代码内固定限制
-
-| 限制 | 值 |
-|---|---|
-| 单条中转帧 | 8 MB（含所有接收者密文） |
-| 内联媒体源文件 | 图片 8 MB / 视频 3 MB / 音频 5 MB |
-| 通话人数 | 6 |
-| 昵称 / 房名 / 密码 | 15 字符 |
-| 公开房间目录 | 200 个 / 30 天 TTL |
-| SFU 单轨计时上限 | 4 小时 |
-| SFU 会话创建 | 10 次/分钟/IP |
-| `/api/unfurl` | 30 次/分钟/IP（单 isolate） |
-
-> 这些是代码常量，不是环境变量；修改需要改代码。
+默认 ICE：`stun:stun.cloudflare.com:3478`、`stun:stun.l.google.com:19302`。
 
 ## 📝 项目简介
 
-NodeCrypt 是一个端到端加密聊天系统，按**自部署、自用**场景设计：部署者可信，服务器不持有密钥、不存储消息内容。它能防的是网络旁观者、中间人和房间外的人，不是部署者本人。所有加密和解密都在客户端本地完成，服务器仅作为加密数据的盲中继。
+NodeCrypt 是端到端加密聊天室，按**自部署、自用**设计：加解密全在客户端，服务器只中继密文，不持有密钥、不存储消息。能防网络旁观者、中间人和房间外的人，不防部署者。
 
-### 系统架构
-
-- **前端**：ES6+ 模块化 JavaScript，无框架依赖
-- **后端**：Cloudflare Workers + Durable Objects
-- **通信**：WebSocket 实时双向通信
-- **构建**：Vite
+- 前端：原生 ES 模块 + Vite；后端：Cloudflare Workers + Durable Objects；通信：WebSocket。
 
 ## 🔐 端到端加密架构
 
@@ -202,54 +139,7 @@ NodeCrypt 是一个端到端加密聊天系统，按**自部署、自用**场景
 
 结论：这是一个“自己部署、自己/小圈子用”的工具。房间密码是进房门槛，用来挡住知道房间名的人；**不要把它当作对抗部署者或托管方的手段**——浏览器端代码由服务器下发，这一点无法用协议消除。
 
-## 🔄 完整加密流程
-
-```mermaid
-sequenceDiagram
-    participant C as 客户端
-    participant S as 服务器
-    participant O as 其他客户端
-
-    Note over C,S: 阶段1: 服务器密钥交换 (RSA-2048)
-    C->>S: WebSocket连接
-    S->>C: RSA-2048公钥
-
-    Note over C,S: 阶段2: 客户端-服务器密钥交换 (P-384 ECDH)
-    C->>S: P-384 ECDH公钥
-    S->>C: P-384公钥 + RSA签名
-    Note over C: 验证RSA签名并派生AES-256密钥
-    Note over S: 从P-384 ECDH派生AES-256密钥
-
-    Note over C,S: 阶段3: 房间认证
-    C->>S: 加入请求 (房间哈希，AES-256加密)
-    Note over S: 将客户端添加到房间/频道
-    S->>C: 成员列表 (其他客户端ID，加密)
-
-    Note over C,O: 阶段4: 客户端间密钥交换 (Curve25519)
-    Note over C: 为每个成员生成Curve25519密钥对
-    C->>S: Curve25519公钥包 (AES-256加密)
-    S->>O: 转发客户端C的公钥
-    O->>S: 返回其他客户端的Curve25519公钥
-    S->>C: 转发其他客户端的公钥
-
-    Note over C,O: 阶段5: 密码增强密钥派生
-    Note over C: 客户端密钥 = ECDH_Curve25519(自己私钥, 对方公钥) XOR SHA256(密码)
-    Note over O: 客户端密钥 = ECDH_Curve25519(自己私钥, 对方公钥) XOR SHA256(密码)
-
-    Note over C,O: 阶段6: 身份验证
-    C->>S: 用户名 (用客户端密钥ChaCha20加密)
-    S->>O: 转发加密用户名
-    O->>S: 用户名 (用客户端密钥ChaCha20加密)
-    S->>C: 转发加密用户名
-    Note over C,O: 双方客户端现在验证彼此身份
-
-    Note over C,O: 阶段7: 安全消息传输 (双层加密)
-    Note over C: 1. ChaCha20加密(消息内容)<br/>2. AES-256加密(传输层包装)
-    C->>S: 双层加密消息
-    Note over S: 解密AES-256传输层<br/>提取ChaCha20加密数据<br/>无法解密消息内容
-    S->>O: 转发ChaCha20加密数据
-    Note over O: 解密AES-256传输层<br/>ChaCha20解密获得消息内容
-```
+完整时序图见 [`docs/security/ENCRYPTION-FLOW.md`](docs/security/ENCRYPTION-FLOW.md)。
 
 ## 📞 语音 / 视频通话
 
@@ -297,7 +187,7 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 #### 流量上限与统计
 
-SFU 媒体不经过 Worker，无法逐字节计量；这里按“被订阅轨道的时长 × 码率”估算（视频 1.2 Mbps、音频 64 kbps），与 Cloudflare 账单会有偏差，只用于兜底。完整变量、默认值和固定限制见上文「配置项与默认值」。
+SFU 媒体不经过 Worker，无法逐字节计量；这里按“被订阅轨道的时长 × 码率”估算（视频 1.2 Mbps、音频 64 kbps），与 Cloudflare 账单会有偏差，只用于兜底。完整变量与默认值见上文「配置」。
 
 - 默认每月 **1000 GB**（Realtime 免费额度）；用 `SFU_MONTHLY_LIMIT_GB` 调整，设为 `0` 表示不限制：
 
