@@ -1,6 +1,6 @@
 # NodeCrypt
 
-**An open-source end-to-end encrypted chat room** — the server only relays ciphertext and never sees your messages.
+**An open-source end-to-end encrypted chat room** — the server only relays ciphertext and, when it behaves honestly, never sees your messages (see "Threat Model" below).
 
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
@@ -82,10 +82,10 @@ NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowl
 
 ### Core Principles
 
-- **Blind relay**: the server can never decrypt message content, it only forwards ciphertext
-- **No database**: nothing is persisted; all data lives in memory temporarily
-- **End-to-end encryption**: messages are encrypted from sender to receiver, no hop in between can decrypt them
-- **Forward secrecy**: no historical ciphertext exists to be recovered, so a leaked key cannot expose earlier messages
+- **Blind relay**: an honest server only forwards ciphertext and never parses or stores message content
+- **No stored messages**: messages never reach a database; only the public room directory (name, description, password flag) and the server key pair live in Durable Object storage
+- **End-to-end encryption**: messages, private chats and call signaling are encrypted between clients; the server and network middleboxes cannot read plaintext (as long as the server is honest, see "Threat Model")
+- **No history to recover**: the server stores no ciphertext, so newcomers cannot read earlier messages; local history is plaintext and readable if the device is taken
 - **Anonymous**: no real identity required, temporary anonymous chat is supported
 
 ### Privacy Protection
@@ -100,15 +100,33 @@ NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowl
 The room password acts as a **key derivation factor**: `Final Shared Key = ECDH_Shared_Key XOR SHA256(Room Password)`
 
 - **Password isolation**: rooms with different passwords cannot decrypt each other's messages
-- **Server blind spot**: the server can never learn the room password
+- **Server blind spot**: the server never learns the password, but it still puts you into the same-named channel; a wrong password shows up as a failed handshake, not as a refused join
+- **The password is the safety margin**: it goes through one SHA-256 and is XORed with the ECDH result, with no PBKDF2/Argon2-style slow KDF. An empty or weak password buys nothing against a malicious server
 
 ### Three-Layer Security
 
-**Layer 1 — RSA-2048 server identity**: the server generates a temporary RSA-2048 key pair on startup and rotates it every 24 hours; clients verify the public key on connect to stop man-in-the-middle attacks; the private key only lives in server memory and is never persisted.
+**Layer 1 — RSA-2048 server key pair**: the server generates an RSA-2048 key pair, keeps it in Durable Object storage and rotates it on a 24-hour rhythm while idle. It only signs the server-side ECDH public key; the key and signature arrive over the same connection with no out-of-band check, so this layer **does not authenticate the server or stop a man in the middle**.
 
-**Layer 2 — ECDH-P384 key agreement**: every client generates an independent P-384 key pair and establishes its own encrypted channel with the server.
+**Layer 2 — ECDH-P384 key agreement**: every client generates an independent P-384 key pair and establishes its own transport key with the server.
 
-**Layer 3 — Hybrid symmetric encryption**: AES-256-CBC between client and server, ChaCha20 between clients; every message uses an independent IV and nonce.
+**Layer 3 — Hybrid symmetric encryption**: AES-256-CBC between client and server, ChaCha20 between clients; every message uses an independent IV and nonce. Neither layer carries a MAC, so integrity relies on the connection and the endpoints themselves.
+
+### Threat Model and Trust Boundary
+
+"the server cannot read plaintext" holds only while the server is honest. If the operator or a network middlebox actively swaps public keys (clients cannot detect this without out-of-band verification), the room password is the only remaining protection:
+
+| Scenario | Messages | Notes |
+|---|---|---|
+| Honest server, curious admin | unreadable | the server still sees ciphertext, the room hash, member count, message sizes and timing |
+| Malicious server / MITM, **no password** | **readable** | all keys are negotiated over the same connection, so they can be replaced; an empty password adds nothing |
+| Same, weak password | **offline brute force** | with the ECDH secret in hand, the known JSON structure makes a dictionary attack feasible |
+| Same, 15-char random password | practically unreadable | requires brute-forcing a 15-char random secret |
+| Calls with 3+ people over SFU | **server sees audio/video** | DTLS-SRTP terminates at the SFU; chat and signaling stay end-to-end encrypted |
+| Local chat history | plaintext in localStorage | readable if the device or browser profile is taken |
+| Share link `?r=&p=` | character shifting only | not encryption; anyone with the link can recover the room name and password |
+| Public directory / link previews | server sees room name, description, fetched URL | both are opt-in and can be turned off; message content stays encrypted |
+
+Bottom line: **the room password is the real security boundary**. Use the dice button to generate a random one; if you need protection even from the server, use a scheme with out-of-band key fingerprints instead of this default protocol.
 
 ## 🔄 Complete Encryption Flow
 
@@ -256,7 +274,9 @@ All cryptography is open source and uses standard algorithms; independent audits
 
 ## ⚠️ Security Recommendations
 
-- Use a strong room password: it directly determines encryption strength, and if it leaks that room's traffic can be decrypted.
+- **The room password is the security boundary**: use the dice button to generate a 15-char random one. An empty or weak password gives no protection against a malicious server or MITM.
+- Do not treat a share link as a secret: the room name and password are only obfuscated, not encrypted.
+- Media in calls with 3+ people goes through the SFU; keep calls at 2 people if media must stay off the server.
 - Use a current browser for the security and performance of the crypto APIs.
 
 ## 🤝 Security Contributions
