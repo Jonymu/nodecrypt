@@ -32,6 +32,7 @@
   "dependencies": {
     "@dicebear/core": "^9.2.2",
     "@dicebear/micah": "^9.2.2",
+    "@noble/curves": "^2.4.0",
     "aes-js": "^3.1.2",
     "buffer": "^6.0.3",
     "dompurify": "^3.5.1",
