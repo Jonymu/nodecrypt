@@ -50,3 +50,6 @@ client/build/
 coverage/
 dist/
 新增功能.md
+# local credentials (never commit)
+cloudflare.env
+.cf_token

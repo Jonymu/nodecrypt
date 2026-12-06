@@ -75,6 +75,12 @@
 - 记忆只改差异，不整篇重写。
 - 破坏性操作仍需先问：强推/改公共历史、删远程分支、改协议、真实费用、生产数据。
 
+## Cloudflare 测试凭证（本机，未入库）
+
+- 路径：`~/.config/nodecrypt/cloudflare.env`（权限 600），包含 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`。
+- 用法：`set -a; . ~/.config/nodecrypt/cloudflare.env; set +a`，之后 `npx wrangler d1 execute ...` / `wrangler deploy` 直接可用。
+- 不要复制进仓库；`.gitignore` 已忽略 `cloudflare.env`、`.cf_token`。测试结束建议吊销/轮换。
+
 ## 常用命令
 
 ```bash
