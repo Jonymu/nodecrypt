@@ -2,7 +2,7 @@
 
 ## 现状
 
-仓库**没有单元测试、集成测试或 lint 配置**。可执行的验证只有构建、Worker 打包和语法检查，已固化到 `.github/workflows/ci.yml`。
+仓库**没有集成测试或 lint 配置**；2026-12-06 起有 v2 密码学基础件的单元测试（`npm test`）。可执行的验证为单元测试、构建、Worker 打包和语法检查，已固化到 `.github/workflows/ci.yml`。
 
 ## 命令
 
@@ -42,3 +42,21 @@ cd server && npm audit
 5. 3 人房间发 3MB 视频 → 应提示“发送失败”且草稿保留（本轮新增行为）。
 6. 刷新页面 → 本地历史按房间/昵称/密码正确恢复。
 7. 断网/恢复 → 自动重连，成员列表恢复。
+
+## 单元测试（2026-12-06 新增）
+
+```bash
+npm test        # node --test test/*.test.mjs
+```
+
+当前覆盖 `test/v2-aead.test.mjs`：
+
+- HKDF-SHA256：RFC 5869 Test Case 1 向量
+- `deriveSessionKeys`：确定性、方向隔离（a2b ≠ b2a）、transcript 绑定
+- AES-256-GCM：与 `node:crypto` 双向互操作（帧格式、AAD、tag）
+- 篡改密文 / AAD 不匹配必须解密失败
+- 计数器编码、边界（2^48-1）、非法输入、空明文
+
+结果：**5/5 通过**（Node v24.19.0）。
+
+未覆盖：PAKE、重放窗口、协议状态机、浏览器端 E2E。
