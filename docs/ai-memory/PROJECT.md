@@ -54,7 +54,8 @@
 ## 工作流（2026-12-06 更新）
 
 - **所有推送直接到 `main`**，不建 PR、不等预览检查。
-- 推送前集中跑一次 `npm run verify`：`npm test` + build + `wrangler deploy --dry-run` + `node --check`。
+- 代码改动推送前跑一次 `npm run verify`（test + build + dry-run + syntax）；纯文档改动可跳过。
+- 推送后只查一次 CI / 生产构建，不轮询。
 - 记忆只改差异，不整篇重写。
 - 破坏性操作仍需先问：强推/改公共历史、删远程分支、改协议、真实费用、生产数据。
 
