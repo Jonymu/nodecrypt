@@ -59,4 +59,8 @@ npm test        # node --test test/*.test.mjs
 
 结果：**5/5 通过**（Node v24.19.0）。
 
-未覆盖：PAKE、重放窗口、协议状态机、浏览器端 E2E。
+未覆盖：重放窗口、协议状态机、浏览器端 E2E。
+
+### SPAKE2（2026-12-06 新增）
+
+`test/v2-spake2.test.mjs`：RFC 9382 Appendix B 四组 P-256 向量全部通过（pA/pB/K/Ke/Ka/KcA/KcB/确认消息/Hash(TT)），外加错误密码、畸形点、随机标量边界。合计 7 个用例；全套 12/12 通过。

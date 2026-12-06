@@ -67,3 +67,11 @@
 - 被否决的方案：仅在 README 标注“信任部署者”（A 方案）。
 - 代价：必须做扩展客户端与可复现构建；v2 与 v1 不互通；3 人以上 SFU 媒体要么限制 2 人，要么做 SFrame E2EE。
 - 影响：D4 的 `SHA256(密码) XOR` 派生、D5 的持久化 RSA 层、README 的“零知识”表述都会在 v2 调整；v1 保留只读兼容。
+
+## D11 · PAKE 选型：CPace → SPAKE2
+
+- 时间：2026-12-06。
+- 背景：设计稿原推荐 CPace；实现前评估发现 CPace 需要 hash-to-curve（P-256 SSWU）与对应草案向量，自行实现的校验成本高、出错面大。
+- 决策：v2 使用 **SPAKE2**（RFC 9382，P256-SHA256-HKDF-HMAC），M/N 固定点与测试向量都来自 RFC。
+- 验证：`test/v2-spake2.test.mjs` 跑通 RFC 9382 Appendix B 的全部 4 组向量（pA/pB/K/Ke/Ka/KcA/KcB/确认消息/Hash(TT)），12/12 通过。
+- 代价：SPAKE2 不是 CFRG PAKE 竞赛胜出方案，但有安全证明与标准向量；目标（抵抗主动 MITM、密码不离开客户端）不变。未来若要换 CPace/OPAQUE，只替换 PAKE 层，Ke 之后的密钥调度与 AEAD 不变。
