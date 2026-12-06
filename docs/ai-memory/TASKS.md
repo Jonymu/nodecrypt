@@ -7,9 +7,10 @@
 | # | 事项 | 状态 | 说明 |
 |---|---|---|---|
 | 1 | 定位收敛：README/记忆统一为“信任部署者”，归档零知识路线 | DONE | 见 PROJECT 关键决策 |
-| 2 | `/api/sfu/*` 鉴权与配额 | TODO | 公开实例仍有费用/滥用风险，与信任模型无关 |
-| 3 | 修掉 `onClientLeft` 死代码 | TODO | `room.js` 注册，`NodeCrypt` 从不调用 |
-| 4 | `/api/unfurl` 限流 + 解析后 IP 校验 | TODO | 开放抓取代理 |
+| 2 | `/api/sfu/session` 限流 | DONE（2026-12-06） | 10 次/分钟/IP，计数在 DO storage |
+| 2b | SFU publish/subscribe 与成员绑定 | TODO | 知道 sessionId 即可操作；彻底修需会话与房间成员关联 |
+| 3 | 修掉 `onClientLeft` 死代码 | DONE（2026-12-06） | 删除未使用的回调注册 |
+| 4 | `/api/unfurl` 限流 | DONE（2026-12-06） | 30 次/分钟/IP，单 isolate；DNS rebinding 仍未解决 |
 | 5 | 单 DO 分片 | TODO | 规模需要时再动 |
 | 6 | Docker 基础镜像升级（node18 / alpine3.16 已 EOL） | TODO | 需回归 nginx 配置 |
 | 7 | 测试扩展到协议状态机与浏览器 E2E | TODO | 现有 12 个用例只覆盖 v2 原语 |

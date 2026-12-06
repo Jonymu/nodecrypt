@@ -35,6 +35,7 @@
 - `main` 绿：GitHub Actions、Cloudflare 生产构建、Docker 构建。
 - 测试：`npm test` 12 个用例（v2 AEAD 5 + SPAKE2 7，RFC 向量全过）；只覆盖原语，未接入协议。
 - 依赖：仅 `elliptic` 有 low 告警（无修复）；`dompurify`/`ws`/`bn.js` 已升级。
+- 滥用防护：SFU 会话创建 10 次/分钟/IP（DO storage）；`/api/unfurl` 30 次/分钟/IP（单 isolate）。
 - `docs/security/ZERO-KNOWLEDGE.md` 已归档，不代表路线图。
 
 ## 关键决策（压缩）

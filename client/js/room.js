@@ -197,7 +197,6 @@ export function joinRoom(userName, roomName, password, modal = null, onResult) {
 		},
 		onClientSecured: (user) => handleClientSecured(idx, user),
 		onClientList: (list, selfId, pendingIds) => handleClientList(idx, list, selfId, pendingIds),
-		onClientLeft: (clientId) => handleClientLeft(idx, clientId),
 		onClientMessage: (msg) => handleClientMessage(idx, msg)
 	};
 	startPasswordGuard(idx);

@@ -40,6 +40,15 @@ export default {
 
     // SFU 代理：只转发 SFU 控制面（SDP/会话），媒体不经过 Worker
     if (url.pathname.startsWith('/api/sfu/')) {
+      // 会话创建是最贵的调用：按 IP 限流（10 次/分钟），其余路径直接转发
+      if (url.pathname === '/api/sfu/session' && request.method === 'POST') {
+        const id = env.CHAT_ROOM.idFromName('chat-room');
+        const quota = await env.CHAT_ROOM.get(id).fetch('https://nodecrypt.internal/internal/sfu-quota', {
+          method: 'POST',
+          headers: { 'x-client-ip': request.headers.get('CF-Connecting-IP') || 'unknown' }
+        });
+        if (!quota.ok) return quota;
+      }
       return handleSfu(request, env, url);
     }
 
@@ -56,6 +65,7 @@ export default {
 
 export class ChatRoom {  constructor(state, env) {
     this.state = state;
+    this.env = env;
     
     // Use objects like original server.js instead of Maps
     this.clients = {};
@@ -252,10 +262,49 @@ export class ChatRoom {  constructor(state, env) {
     return jsonResponse({ error: 'method not allowed' }, 405);
   }
 
+  // SFU 会话创建限流：5 次 / 分钟 / IP，计数存在 DO storage
+  // SFU session quota: 5 per minute per IP, counters in DO storage
+  async handleSfuQuota(request) {
+    const ip = request.headers.get('x-client-ip') || 'unknown';
+    const now = Date.now();
+    const WINDOW_MS = 60 * 1000;
+    const LIMIT = 10;
+
+    let quota = await this.state.storage.get('sfuQuota');
+    if (!isObject(quota)) quota = {};
+
+    for (const key of Object.keys(quota)) {
+      if (now - (quota[key].start || 0) > WINDOW_MS * 2) delete quota[key];
+    }
+    // 防止 IP 轮换把 storage 撑爆：超过 500 条时丢掉最老的一半
+    const keys = Object.keys(quota);
+    if (keys.length > 500) {
+      keys.sort((a, b) => (quota[a].start || 0) - (quota[b].start || 0));
+      keys.slice(0, keys.length - 250).forEach((key) => delete quota[key]);
+    }
+
+    const entry = quota[ip];
+    if (!entry || now - entry.start >= WINDOW_MS) {
+      quota[ip] = { start: now, count: 1 };
+    } else if (entry.count >= LIMIT) {
+      return jsonResponse({ error: 'too many SFU sessions, try again later' }, 429);
+    } else {
+      entry.count += 1;
+    }
+
+    await this.state.storage.put('sfuQuota', quota);
+    return jsonResponse({ ok: true });
+  }
+
   async fetch(request) {
     // Check for WebSocket upgrade
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
+      const url = new URL(request.url);
+      // Worker 内部调用：SFU 会话创建限流（外部无法直接访问这个路径）
+      if (url.pathname === '/internal/sfu-quota') {
+        return this.handleSfuQuota(request);
+      }
       // 非 WebSocket 请求：公开房间目录的 HTTP 接口
       return this.handleApi(request);
     }

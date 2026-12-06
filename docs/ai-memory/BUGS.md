@@ -15,11 +15,11 @@
 - 影响：主动篡改/重放无法在密码学层发现。
 - 方案：AEAD + 计数器；见 `TASKS.md` P0-2/3。
 
-### B3 · SFU 接口无鉴权
+### B3 · SFU 接口无鉴权（部分缓解）
 
-- 位置：`worker/sfu.js:handleSfu`。
-- 影响：任何访客可创建 session、发布轨道，消耗 Cloudflare Realtime 配额。
-- 方案：把 session 与房间 token/短期签名绑定，并限流。
+- 位置：`worker/sfu.js:handleSfu`、`worker/index.js:handleSfuQuota`。
+- 现状：会话创建已按 IP 限流 10 次/分钟（DO storage）；`publish`/`subscribe` 仍无鉴权，知道 sessionId 即可操作。
+- 方案：把 session 与房间成员/短期签名绑定；本次未做。
 
 ### B4 · `onClientLeft` 是死代码
 
@@ -33,11 +33,11 @@
 - 影响：全局串行、单点；规模上限低。
 - 方案：按 `sha256(房间名)` 分片，注意目录计数需要跨对象。
 
-### B6 · `/api/unfurl` 是开放抓取代理
+### B6 · `/api/unfurl` 是开放抓取代理（部分缓解）
 
 - 位置：`worker/unfurl.js`。
-- 现状：有协议白名单、私网/回环拦截、跳转后二次检查、200KB/6s 上限；无鉴权/限流，hostname 检查挡不住 DNS rebinding。
-- 方案：限流 + 解析后 IP 校验或使用受控抓取服务。
+- 现状：有协议白名单、私网/回环拦截、跳转后二次检查、200KB/6s 上限；已加 30 次/分钟/IP 的单 isolate 限流。DNS rebinding 仍未解决。
+- 方案：解析后 IP 校验或受控抓取服务；本次未做。
 
 ### B7 · 分享链接只是位移混淆
 

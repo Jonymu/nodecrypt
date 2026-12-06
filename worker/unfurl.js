@@ -8,6 +8,26 @@
 
 const MAX_BYTES = 200 * 1024;
 const TIMEOUT_MS = 6000;
+
+// 单 isolate 限流：防止 /api/unfurl 被当成免费抓取代理（30 次/分钟/IP）
+// Per-isolate rate limit (30/min/IP); not global, but stops trivial hammering
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT = 30;
+const rateBuckets = new Map();
+
+function allowRequest(ip) {
+	const now = Date.now();
+	if (rateBuckets.size > 1000) rateBuckets.clear();
+	const key = ip || 'unknown';
+	const bucket = rateBuckets.get(key);
+	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
+		rateBuckets.set(key, { start: now, count: 1 });
+		return true;
+	}
+	if (bucket.count >= RATE_LIMIT) return false;
+	bucket.count += 1;
+	return true;
+}
 const USER_AGENT = 'Mozilla/5.0 (compatible; NodeCryptLinkPreview/1.0; +https://github.com/Jonymu/nodecrypt)';
 
 // 明显的内网/本机地址直接拒绝，避免被当成内网探测工具
@@ -98,7 +118,7 @@ function jsonResponse(data, status = 200) {
 		status,
 		headers: {
 			'content-type': 'application/json; charset=utf-8',
-			'cache-control': 'public, max-age=3600',
+			'cache-control': status === 200 ? 'public, max-age=3600' : 'no-store',
 			'access-control-allow-origin': '*'
 		}
 	});
@@ -110,6 +130,9 @@ export async function handleUnfurl(request) {
 	}
 	const raw = new URL(request.url).searchParams.get('url');
 	if (!raw) return jsonResponse({ error: 'missing url' }, 400);
+	if (!allowRequest(request.headers.get('CF-Connecting-IP'))) {
+		return jsonResponse({ error: 'rate limited' }, 429);
+	}
 	let target;
 	try {
 		target = new URL(raw);
