@@ -29,6 +29,12 @@
 - `ci: build and bundle check on push and PR`
 - `docs: correct security claims and add project memory`
 
+**推送与 CI**
+
+- 分支已推送，PR：<https://github.com/Jonymu/nodecrypt/pull/1>
+- GitHub Actions `CI / build`：通过（install + build + dry-run + syntax）。
+- Cloudflare `Workers Builds`：在 PR 上失败，`output.summary` 只有 build ID，无失败原因；仓库此前没有 PR（全部提交直达 main），**怀疑是非生产分支/预览构建未开启**，需登录 Cloudflare 控制台确认。未据此改代码。
+
 **下一步**
 
 - P0 协议决策：带外指纹/PAKE、AEAD、SFU 鉴权（见 `TASKS.md`）。
