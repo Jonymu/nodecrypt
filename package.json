@@ -6,6 +6,7 @@
   "scripts": {
     "build": "vite build",
     "test": "node --test test/*.test.mjs",
+    "verify": "npm test && npm run build && wrangler deploy --dry-run --outdir /tmp/nodecrypt-verify && node --check server/server.js",
     "dev": " wrangler dev",
     "deploy": " wrangler deploy",
     "publish": " wrangler publish",

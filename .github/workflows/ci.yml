@@ -24,18 +24,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Unit tests
-        run: npm test
-
-      - name: Build frontend
-        run: npm run build
-
-      # dist/ 已生成，dry-run 会校验 wrangler.toml、Durable Object 绑定与静态资源
-      - name: Bundle worker (dry run)
-        run: npx wrangler deploy --dry-run --outdir .wrangler/dry-run
-
-      - name: Syntax check standalone server
-        run: node --check server/server.js
+      # 一次跑完：测试 + 构建 + Worker 打包校验 + 独立服务器语法
+      - name: Verify
+        run: npm run verify
 
       # 已知无法安全自动修复的告警（elliptic 等）记录在 docs/ai-memory/BUGS.md，
       # 这里只做信息展示，不让 CI 长期变红
