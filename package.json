@@ -6,11 +6,9 @@
   "scripts": {
     "build": "vite build",
     "test": "node --test test/*.test.mjs",
-    "verify": "npm test && npm run build && wrangler deploy --dry-run --outdir /tmp/skylark-verify && node --check server/server.js",
-    "dev": " wrangler dev",
-    "deploy": " wrangler deploy",
-    "publish": " wrangler publish",
-    "build:docker": "vite build"
+    "verify": "npm test && npm run build && wrangler deploy --dry-run --outdir /tmp/skylark-verify",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
   },
   "repository": {
     "type": "git",
@@ -30,17 +28,5 @@
     "vite": "^6.3.5",
     "wrangler": "^4.16.1"
   },
-  "dependencies": {
-    "@dicebear/core": "^9.2.2",
-    "@dicebear/micah": "^9.2.2",
-    "@noble/curves": "^2.4.0",
-    "aes-js": "^3.1.2",
-    "buffer": "^6.0.3",
-    "dompurify": "^3.5.1",
-    "elliptic": "^6.6.1",
-    "emoji-picker-element": "^1.26.3",
-    "fflate": "^0.8.2",
-    "js-chacha20": "^1.1.0",
-    "js-sha256": "^0.11.0"
-  }
+  "dependencies": {}
 }

@@ -16,9 +16,9 @@
 ## 技术栈与结构
 
 - 前端：`client/index.html` + `client/css/account.css` + `client/js/account/`（`api.js`、`main.js`、`secret.js`、`secretCrypto.mjs`、`call.js`）。
-- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 负责 Secret Chat 在线转发，仍保留旧房间逻辑但无 UI。
+- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 只负责普通消息推送、Secret Chat 与通话信令转发。
 - 账号/会话/好友：`worker/auth.js`、`worker/chats.js`、`worker/users.js`、`worker/friends.js`；文件：`worker/files.js` + `worker/telegram.js`（Telegram 优先，R2/KV 兜底）；schema 在 `worker/schema.sql`。
-- 旧房间前端（NodeCrypt.js、room.js、chat.js、util.*、旧 CSS）已删除；旧后端接口（rooms/sfu/kvault/history）暂留未清理。
+- 旧房间前端、旧后端（rooms/sfu/kvault/history）、`server/` Node 服务器、`client/js/v2`、Docker 构建与旧测试均已删除；本地参考：`../skylark-legacy-reference/`（含 git tag `legacy-room-mode` 与完整 tar 快照，不在仓库内）。
 
 ## 数据与限制
 
@@ -30,7 +30,7 @@
 - Secret Chat：消息只在内存，刷新/退出即消失；单会话最多 500 条。
 - 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100；PBKDF2-SHA256 100000 次（Workers 上限）。
 
-## 当前状态（2026-12-06）
+## 当前状态（2026-12-07）
 
 - 线上 `/` 为账号模式；旧 `/room` 已移除。
 - D1 `nodecrypt` 已绑定；注册/登录、按 ID 搜索、1:1、群、消息分页已用真实请求验证。
@@ -39,8 +39,8 @@
 - 文件：KV 路径此前已验证；Telegram 已在生产配置并验证真实上传/下载（66B PNG 一致，Range 返回 206 `bytes 0-7/66`），`/api/files/config` 返回 `storage=telegram`、上限 20MB。
 - 好友/头像/群加入/非好友限制/链接预览：2026-12-06 用 3 个真实账号跑 HTTP E2E，23/23 通过；之后群 ID 专项 E2E（自定义/重复 409/自动生成/搜索/加入）通过，测试数据已清理。
 - 通话信令：两个真实账号 WebSocket 验证好友 offer 转发、非好友 `friend_required` 拒绝，2/2 通过；WebRTC 媒体未在无头环境验证。
-- 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、Docker 镜像、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
-- 测试：44/44（账号、会话、好友、群 ID、Secret 加密、Telegram 上传下载、旧 v2 原语）；CI / Cloudflare / Docker 构建通过。
+- 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
+- 测试：22/22（账号、会话、好友、群 ID、Secret 加密、Telegram 上传下载）；CI / Cloudflare Builds 通过。旧代码清理后重新跑过 HTTP 23/23、聊天 WS 推送与通话信令 E2E。
 
 ## 关键决策
 
@@ -54,9 +54,9 @@
 - 普通消息在线时走 `/api/chat/ws` 实时推送；断线用 15 秒 HTTP 轮询兜底。
 - 头像复用文件存储（`profiles.avatar_file_id`），仅登录用户可读。
 - 1:1 通话用 WebRTC + 公共 STUN，无 TURN；信令复用 `/api/secret/ws`，服务端校验好友。
-- 群加入按群 UUID，不需要邀请；非好友限制只作用于 1:1。
+- 群加入按 `room…` 可见 ID，不需要邀请；非好友限制只作用于 1:1。
 - DO 单实例名从 `chat-room` 改为 `skylark-room`（改名后旧实例里的旧代码不再生效）。
-- 房间模式前端已删；旧后端待清理。
+- 房间模式前后端、旧 SFU/K-Vault/history、Docker 与 v2 加密库已全部删除，只保留账号模式。
 
 ## 工作流
 
@@ -82,5 +82,5 @@ npm run deploy
 
 ## 测试现状
 
-- `npm test`：44 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密、v2 AEAD/SPAKE2）。
+- `npm test`：22 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密）。
 - 未覆盖：浏览器 UI 手测、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连。

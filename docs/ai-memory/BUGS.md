@@ -22,10 +22,6 @@
 - 只有公共 STUN，双方都在对称 NAT 后可能连不上；群通话/SFU 未接。
 - WebRTC 媒体只在真实浏览器验证；无头环境只验证了信令。
 
-### B6 · 旧后端遗留
-
-- `worker` 仍有 rooms/sfu/kvault/history 接口和旧 DO 房间逻辑，前端不再调用；待清理，避免误用。
-
 ### B7 · PBKDF2 上限 100000
 
 - Workers WebCrypto 不允许更高迭代；低于常见推荐值，但这是平台硬限制。
@@ -51,3 +47,4 @@
 | 无 D1 绑定导致注册失败 | 已建 `nodecrypt` 并绑定 `DB` |
 | 搜索 ID 偶尔出现重复用户 | 客户端搜索请求竞态：加序号丢弃旧响应 + 按 id 去重 |
 | 部署后 DO 仍执行旧代码 | 单实例名改为 `skylark-room`，新实例加载新代码 |
+| 旧房间后端/Docker/v2 代码留在仓库 | 已删除；本地归档 `../skylark-legacy-reference/` 与 tag `legacy-room-mode` |

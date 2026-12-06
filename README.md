@@ -39,7 +39,7 @@ npm run build
 npx wrangler deploy
 ```
 
-推送到 `main` 会触发 Cloudflare Workers Builds 与 Docker 构建。自定义域名绑定到该 Worker（本仓库的 Builds 项目沿用内部名 `nodecrypt`；界面/仓库已改名 Skylark）。
+推送到 `main` 会触发 Cloudflare Workers Builds 自动部署。自定义域名绑定到该 Worker（本仓库的 Builds 项目沿用内部名 `nodecrypt`；界面/仓库已改名 Skylark）。
 
 已有旧库升级群 ID 字段（新库跳过）：
 
@@ -66,7 +66,6 @@ npm run dev
 | `FILES_KV`（KV） | 兜底 | 未配置 Telegram 时存文件字节，单文件 20MB |
 | `FILES`（R2） | 可选 | 未配置 Telegram 时优先 R2，KV 再兜底 |
 | `CHAT_ROOM`（DO） | 必需 | WebSocket 推送、Secret Chat/通话信令、旧版计费 |
-| `CF_REALTIME_*` / `KVAULT_*` / `SFU_*` | 未设置 | 旧房间版遗留能力，账号界面不使用 |
 
 - Telegram：找 @BotFather 建机器人，拉进一个只给机器人看的私有群/频道，`TG_CHAT_ID` 填 `-100...` 群 id；`npx wrangler secret put` 写入。20MB 是云 Bot API 的下载上限，2GB 需自建 [local Bot API](https://github.com/tdlib/telegram-bot-api)。
 - 密码 PBKDF2-SHA256 + 随机盐，100000 次（Workers WebCrypto 上限）；会话 token 只存 SHA-256，浏览器拿 httpOnly cookie。
@@ -101,12 +100,12 @@ npm run dev
 - 音频/视频通话仅 1:1，没有群通话、没有 TURN、没有通话记录。
 - 非好友每天 1 条的限制按“会话 + 发送者 + 24 小时”统计，不做全站累计。
 - 文件上限取决于存储：Telegram 云 API 20MB、KV 20MB、R2 20MB（代码上限，可调）；Secret Chat 不支持文件。
+- 旧房间模式（公开房间、SFU、K-Vault 代理、云端历史）代码已移除；需要对照时使用本地归档（不入库）。
 - 没有账号找回、已读回执、消息编辑/撤回。
-- 旧房间版后端（rooms/sfu/kvault/history）仍在代码里，账号界面不使用，待清理。
 
 ## 📦 与上游的区别
 
-- 项目名从 NodeCrypt 改为 **Skylark / 云雀**，Docker 镜像、包名、仓库同步更名；Worker 内部服务名沿用 `nodecrypt`（Cloudflare Workers Builds 绑定）。
+- 项目名从 NodeCrypt 改为 **Skylark / 云雀**，包名、仓库、界面同步更名；Worker 内部服务名沿用 `nodecrypt`（Cloudflare Workers Builds 绑定）。
 - 移除房间制，改为账号制：唯一 ID、好友、群、头像、文件、通话、链接预览。
 - 文件不再只依赖 KV/R2，默认走 Telegram。
 - Secret Chat 改为“服务端与本机都不存”。

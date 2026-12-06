@@ -54,14 +54,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, created_at);
 
--- 旧的云端历史（房间模式遗留，迁移完成后删除）
-CREATE TABLE IF NOT EXISTS history (
-  id TEXT PRIMARY KEY,
-  ciphertext TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
--- 账号版文件元数据；实际字节存 R2（FILES）或 KV（FILES_KV）
+-- 文件元数据；实际字节存 Telegram / R2（FILES）/ KV（FILES_KV）
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,

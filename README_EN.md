@@ -34,7 +34,7 @@ npm run build
 npx wrangler deploy
 ```
 
-Pushes to `main` trigger Cloudflare Workers Builds and the Docker build. Bind your custom domain to the Worker (this repo's Builds project uses the internal name `nodecrypt`; the UI/repo are Skylark).
+Pushes to `main` trigger Cloudflare Workers Builds. Bind your custom domain to the Worker (this repo's Builds project uses the internal name `nodecrypt`; the UI/repo are Skylark).
 
 ## ⚙️ Configuration
 
@@ -76,8 +76,8 @@ Pushes to `main` trigger Cloudflare Workers Builds and the Docker build. Bind yo
 - No group E2EE; messages are plaintext by default.
 - Calls are 1:1 only; no group calls, no TURN, no call history.
 - File cap depends on storage (Telegram cloud / KV / R2 are all 20MB by default); Secret Chat has no files.
+- Legacy room mode (public rooms, SFU, K-Vault proxy, cloud history) has been removed; a local archive is kept outside the repo.
 - No account recovery, read receipts, message editing or deletion.
-- Legacy room-mode backend (rooms/sfu/kvault/history) still exists but is unused by the account UI.
 
 ## 📄 License
 
