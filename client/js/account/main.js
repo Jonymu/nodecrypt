@@ -53,6 +53,7 @@ const els = {
 	chatAvatar: $('#chat-avatar'),
 	chatTitle: $('#chat-title'),
 	chatSub: $('#chat-sub'),
+	addFriend: $('#add-friend'),
 	callAudio: $('#call-audio'),
 	callVideo: $('#call-video'),
 	messages: $('#messages'),
@@ -292,6 +293,7 @@ function updateChatHeader(chat) {
 	els.chatTitle.textContent = chat.type === 'group' ? '# ' + chat.title : chat.title;
 	els.chatSub.textContent = chatSubtitle(chat);
 	const direct = chat.type === 'direct' && chat.peer;
+	els.addFriend.classList.toggle('hidden', !(direct && chat.friend === false));
 	els.callAudio.classList.toggle('hidden', !direct);
 	els.callVideo.classList.toggle('hidden', !direct);
 	state.canCall = Boolean(direct && chat.friend);
@@ -514,6 +516,7 @@ function openSecret(session) {
 	els.chatSub.textContent = session.status === 'ready'
 		? 'Secret · 端到端加密 · 指纹 ' + (session.fingerprint || '—')
 		: 'Secret · 等待对方上线…';
+	els.addFriend.classList.add('hidden');
 	els.callAudio.classList.add('hidden');
 	els.callVideo.classList.add('hidden');
 	els.composer.classList.remove('hidden');
@@ -1146,6 +1149,16 @@ function bindEvents() {
 	els.createGroup.addEventListener('click', createGroup);
 	els.joinGroup.addEventListener('click', joinGroup);
 
+	els.addFriend.addEventListener('click', async () => {
+		const peer = state.active && state.active.peer;
+		if (!peer) return;
+		try {
+			await api.requestFriend(peer.handle);
+			toast('好友申请已发送，通过后即可发文件/通话');
+		} catch (error) {
+			toast(friendlyError(error));
+		}
+	});
 	els.callAudio.addEventListener('click', () => callPeer(false));
 	els.callVideo.addEventListener('click', () => callPeer(true));
 
