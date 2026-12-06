@@ -267,3 +267,21 @@ button { cursor: pointer; }
 	.back { display: inline-flex; align-items: center; justify-content: center; }
 	.msg { max-width: 88%; }
 }
+
+.toast {
+	position: fixed;
+	left: 50%;
+	bottom: 28px;
+	transform: translateX(-50%);
+	max-width: min(420px, 90vw);
+	padding: 10px 14px;
+	border-radius: 10px;
+	background: #222c39;
+	border: 1px solid var(--line);
+	color: var(--text);
+	font-size: 13px;
+	z-index: 40;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+}
+.hint { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+.secret-item .chat-item-title span:first-child { color: #ffd166; }

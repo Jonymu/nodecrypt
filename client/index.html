@@ -72,11 +72,18 @@
 			<div class="tabs">
 				<button type="button" data-tab="direct" class="active">1:1</button>
 				<button type="button" data-tab="group">群聊</button>
+				<button type="button" data-tab="secret">加密 1:1</button>
 			</div>
 
 			<div id="tab-direct" class="tab-panel">
 				<input id="user-search" type="search" placeholder="搜索 ID" autocomplete="off">
 				<div id="user-results" class="results"></div>
+			</div>
+
+			<div id="tab-secret" class="tab-panel hidden">
+				<input id="secret-search" type="search" placeholder="搜索 ID 发起加密聊天" autocomplete="off">
+				<div id="secret-results" class="results"></div>
+				<p class="hint">加密聊天不存服务器，需要双方同时在线。</p>
 			</div>
 
 			<div id="tab-group" class="tab-panel hidden">

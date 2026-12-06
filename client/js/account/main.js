@@ -3,6 +3,7 @@
 // 单页：登录 -> 会话列表 -> 消息；轮询同步（实时推送后续接入 DO）。
 
 import * as api from './api.js';
+import { initSecret, closeSecret, getSecretSessions, startSecret, sendSecretMessage } from './secret.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -11,6 +12,7 @@ const state = {
 	authMode: 'login',
 	chats: [],
 	active: null,
+	activeSecret: null,
 	messages: [],
 	lastAt: 0,
 	chatTimer: null,
@@ -49,11 +51,27 @@ const els = {
 	groupSearch: $('#group-search'),
 	groupResults: $('#group-results'),
 	groupSelected: $('#group-selected'),
-	createGroup: $('#create-group')
+	createGroup: $('#create-group'),
+	secretSearch: $('#secret-search'),
+	secretResults: $('#secret-results')
 };
 
 function setAuthError(message) {
 	els.authError.textContent = message || '';
+}
+
+let toastTimer = null;
+function toast(message) {
+	let el = document.getElementById('toast');
+	if (!el) {
+		el = document.createElement('div');
+		el.id = 'toast';
+		el.className = 'toast';
+		document.body.appendChild(el);
+	}
+	el.textContent = message;
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => el.remove(), 3500);
 }
 
 function showAuth(mode) {
@@ -74,6 +92,7 @@ function showApp() {
 	els.appView.classList.remove('hidden');
 	els.meName.textContent = state.me.display_name || state.me.handle;
 	els.meId.textContent = '@' + state.me.handle;
+	initSecret();
 }
 
 function formatTime(ts) {
@@ -84,7 +103,29 @@ function formatTime(ts) {
 
 function renderChatList() {
 	els.chatList.innerHTML = '';
-	if (!state.chats.length) {
+	const secrets = getSecretSessions();
+	for (const session of secrets) {
+		const item = document.createElement('button');
+		item.type = 'button';
+		item.className = 'chat-item secret-item' + (state.activeSecret && state.activeSecret.peerId === session.peerId ? ' active' : '');
+		const title = document.createElement('div');
+		title.className = 'chat-item-title';
+		const name = document.createElement('span');
+		name.textContent = '🔒 ' + session.peerName;
+		const time = document.createElement('span');
+		const last = session.messages.length ? session.messages[session.messages.length - 1] : null;
+		time.textContent = formatTime(last && last.ts);
+		title.appendChild(name);
+		title.appendChild(time);
+		const preview = document.createElement('div');
+		preview.className = 'chat-item-last';
+		preview.textContent = last ? last.text : (session.status === 'ready' ? '加密会话已建立' : '等待对方上线…');
+		item.appendChild(title);
+		item.appendChild(preview);
+		item.addEventListener('click', () => openSecret(session));
+		els.chatList.appendChild(item);
+	}
+	if (!secrets.length && !state.chats.length) {
 		const empty = document.createElement('div');
 		empty.className = 'empty';
 		empty.textContent = '还没有会话，点右上角 + 新建。';
@@ -169,7 +210,7 @@ function startPolling() {
 }
 
 async function pollMessages() {
-	if (!state.active || state.polling) return;
+	if (!state.active || state.activeSecret || state.polling) return;
 	state.polling = true;
 	try {
 		const data = await api.messages(state.active.id, { after: state.lastAt, limit: 100 });
@@ -188,7 +229,51 @@ async function pollMessages() {
 	}
 }
 
+function secretMessageElement(message, session) {
+	const row = document.createElement('div');
+	row.className = 'msg ' + (message.mine ? 'me' : 'other');
+	if (!message.mine) {
+		const name = document.createElement('div');
+		name.className = 'msg-name';
+		name.textContent = session.peerName;
+		row.appendChild(name);
+	}
+	const body = document.createElement('div');
+	body.className = 'msg-body';
+	body.textContent = message.text;
+	const time = document.createElement('div');
+	time.className = 'msg-time';
+	time.textContent = formatTime(message.ts);
+	row.appendChild(body);
+	row.appendChild(time);
+	return row;
+}
+
+function renderSecretMessages() {
+	const session = state.activeSecret;
+	els.messages.innerHTML = '';
+	if (!session) return;
+	for (const message of session.messages) els.messages.appendChild(secretMessageElement(message, session));
+	els.messages.scrollTop = els.messages.scrollHeight;
+}
+
+function openSecret(session) {
+	state.active = null;
+	state.activeSecret = session;
+	stopPolling();
+	els.chatTitle.textContent = '🔒 ' + session.peerName;
+	els.chatSub.textContent = session.status === 'ready'
+		? 'Secret · 端到端加密 · 指纹 ' + (session.fingerprint || '—')
+		: 'Secret · 等待对方上线…';
+	els.composer.classList.remove('hidden');
+	renderSecretMessages();
+	els.appView.classList.add('chat-open');
+	renderChatList();
+	els.input.focus();
+}
+
 async function openChat(chat) {
+	state.activeSecret = null;
 	state.active = chat;
 	els.chatTitle.textContent = (chat.type === 'group' ? '# ' : '') + chat.title;
 	els.chatSub.textContent = chat.type === 'group' ? '群聊' : '1:1';
@@ -226,12 +311,26 @@ async function openChat(chat) {
 
 function closeChat() {
 	els.appView.classList.remove('chat-open');
+	state.activeSecret = null;
 	stopPolling();
 }
 
 async function sendCurrent() {
 	const body = els.input.value.trim();
-	if (!body || !state.active) return;
+	if (!body) return;
+	if (state.activeSecret) {
+		els.input.value = '';
+		els.input.style.height = '';
+		try {
+			await sendSecretMessage(state.activeSecret.peerId, body);
+			renderSecretMessages();
+		} catch (error) {
+			els.input.value = body;
+			toast(error.message);
+		}
+		return;
+	}
+	if (!state.active) return;
 	els.input.value = '';
 	els.input.style.height = '';
 	try {
@@ -254,6 +353,8 @@ function openModal() {
 	els.groupTitle.value = '';
 	els.groupSearch.value = '';
 	els.groupResults.innerHTML = '';
+	els.secretSearch.value = '';
+	els.secretResults.innerHTML = '';
 	state.selected.clear();
 	renderSelected();
 	switchTab('direct');
@@ -270,6 +371,7 @@ function switchTab(tab) {
 	});
 	$('#tab-direct').classList.toggle('hidden', tab !== 'direct');
 	$('#tab-group').classList.toggle('hidden', tab !== 'group');
+	$('#tab-secret').classList.toggle('hidden', tab !== 'secret');
 }
 
 function resultButton(user, onClick) {
@@ -349,6 +451,28 @@ function renderSelected() {
 	}
 }
 
+async function searchSecretUsers(query) {
+	els.secretResults.innerHTML = '';
+	if (!query.trim()) return;
+	try {
+		const data = await api.searchUsers(query.trim());
+		for (const user of data.users || []) {
+			els.secretResults.appendChild(resultButton(user, async () => {
+				try {
+					const session = await startSecret(user);
+					closeModal();
+					renderChatList();
+					openSecret(session);
+				} catch (error) {
+					els.modalError.textContent = error.message;
+				}
+			}));
+		}
+	} catch (error) {
+		els.secretResults.innerHTML = '<div class="empty">搜索失败：' + error.message + '</div>';
+	}
+}
+
 async function createGroup() {
 	const title = els.groupTitle.value.trim();
 	if (!title) {
@@ -389,7 +513,7 @@ function bindEvents() {
 	});
 
 	$('#logout').addEventListener('click', async () => {
-		try { await api.logout(); } catch (error) { /* ignore */ }
+		try { closeSecret(); await api.logout(); } catch (error) { /* ignore */ }
 		location.href = '/';
 	});
 
@@ -410,6 +534,10 @@ function bindEvents() {
 		clearTimeout(state.searchTimer);
 		state.searchTimer = setTimeout(() => groupSearchUsers(els.groupSearch.value), 250);
 	});
+	els.secretSearch.addEventListener('input', () => {
+		clearTimeout(state.searchTimer);
+		state.searchTimer = setTimeout(() => searchSecretUsers(els.secretSearch.value), 250);
+	});
 	els.createGroup.addEventListener('click', createGroup);
 
 	els.composer.addEventListener('submit', (event) => {
@@ -428,6 +556,36 @@ function bindEvents() {
 	});
 	els.back.addEventListener('click', closeChat);
 }
+
+window.addEventListener('secret:session', (event) => {
+	const session = event.detail && event.detail.session;
+	renderChatList();
+	if (!session) return;
+	if (state.activeSecret && state.activeSecret.peerId === session.peerId) {
+		state.activeSecret = session;
+		openSecret(session);
+	} else if (event.detail.incoming) {
+		toast(`🔒 ${session.peerName} 发起了加密聊天`);
+	}
+});
+
+window.addEventListener('secret:message', (event) => {
+	const session = event.detail && event.detail.session;
+	renderChatList();
+	if (!session) return;
+	if (state.activeSecret && state.activeSecret.peerId === session.peerId) {
+		state.activeSecret = session;
+		renderSecretMessages();
+		return;
+	}
+	const last = session.messages.length ? session.messages[session.messages.length - 1] : null;
+	if (last) toast(`🔒 ${session.peerName}：${String(last.text).slice(0, 60)}`);
+});
+
+window.addEventListener('secret:error', (event) => {
+	const code = event.detail && event.detail.code;
+	toast(code === 'offline' ? '对方不在线，加密聊天需要双方同时在线' : '加密通道错误，请重试');
+});
 
 async function init() {
 	bindEvents();

@@ -146,7 +146,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // 处理WebSocket请求
+    // 处理 WebSocket：/api/secret/ws 由 DO 鉴权并转发；其余走旧房间模式
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader && upgradeHeader === 'websocket') {
       const id = env.CHAT_ROOM.idFromName('chat-room');
@@ -229,6 +229,7 @@ export class ChatRoom {  constructor(state, env) {
     // Use objects like original server.js instead of Maps
     this.clients = {};
     this.channels = {};
+    this.secretSockets = {};
     this.sfuReady = null;
     this.sfuUsage = null;
     this.sfuLive = null;
@@ -603,7 +604,57 @@ export class ChatRoom {  constructor(state, env) {
     return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
   }
 
+  // Secret Chat 转发：只做在线转发，不落库、不持久化
+  // Secret Chat relay: online forwarding only, nothing is stored
+  handleSecretSession(connection, uid, handle, name) {
+    connection.accept();
+    if (!this.secretSockets[uid]) this.secretSockets[uid] = new Set();
+    this.secretSockets[uid].add(connection);
+
+    const send = (payload) => {
+      try { connection.send(JSON.stringify(payload)); } catch (error) { /* ignore */ }
+    };
+
+    connection.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string' || event.data.length > 128 * 1024) return;
+      let data = null;
+      try { data = JSON.parse(event.data); } catch (error) { return; }
+      if (!data || typeof data.type !== 'string') return;
+      if (data.type === 'ping') { send({ type: 'pong' }); return; }
+
+      const to = String(data.to || '');
+      if (!to || to === uid) return;
+      const envelope = { ...data, from: uid, fromHandle: handle, fromName: name };
+      const targets = this.secretSockets[to];
+      if (targets && targets.size > 0) {
+        for (const socket of targets) {
+          try { socket.send(JSON.stringify(envelope)); } catch (error) { /* ignore */ }
+        }
+      } else if (data.type === 'offer' || data.type === 'message') {
+        send({ type: 'error', code: 'offline', sessionId: data.sessionId || null });
+      }
+    });
+
+    connection.addEventListener('close', () => {
+      const set = this.secretSockets[uid];
+      if (set) {
+        set.delete(connection);
+        if (!set.size) delete this.secretSockets[uid];
+      }
+    });
+  }
+
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/api/secret/ws') {
+      const user = await requireUser(request, this.env);
+      if (!user) return new Response('unauthorized', { status: 401 });
+      const webSocketPair = new WebSocketPair();
+      const [client, server] = Object.values(webSocketPair);
+      this.handleSecretSession(server, user.id, user.handle, user.display_name);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     // Check for WebSocket upgrade
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {

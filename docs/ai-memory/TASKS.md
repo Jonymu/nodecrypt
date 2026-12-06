@@ -10,7 +10,7 @@
 | A2 | 注册 / 登录 / 登出 / 会话（PBKDF2 + httpOnly cookie） | DONE（`worker/auth.js`） |
 | A3 | 会话、群、消息 API（明文存储、分页） | DONE（已 curl 验证 1:1/群/消息） |
 | A4 | 前端：登录、会话列表、群管理、消息同步 | DONE（`/` MVP，轮询同步） |
-| A5 | 1:1 Secret Chat（E2EE，**不存记录**） | TODO |
+| A5 | 1:1 Secret Chat（E2EE，**不存记录**） | DONE（`/api/secret/ws` 转发 + 本机存储；已 E2E 验证） |
 | A6 | 移除 `/room` 房间模式与旧云端历史 | TODO |
 
 ## P0 · 安全与运维（自部署/自用，部署者可信）

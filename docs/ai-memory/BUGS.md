@@ -81,6 +81,13 @@
 - 影响：两套模型并存；旧房间模式在 Secret Chat 完成后删除。
 - 方案：P3 Secret Chat 后切换首页，再移除房间模式。
 
+### B16 · Secret Chat 只在本机明文保存
+
+- 位置：`client/js/account/secret.js`（`nodecrypt_secret_v1`）。
+- 现状：消息和会话密钥都存在本机 localStorage，便于刷新后恢复。
+- 影响：设备/浏览器配置被拿走即可读；XSS 也能读。服务端不存，但本机不是保险箱。
+- 方案：如需更强保护，改为 IndexedDB 存不可导出 CryptoKey + 本地口令加密。
+
 ### B15 · Secret Chat 不存记录（已定）
 
 - 结论：1:1 加密聊天不写服务端记录；默认云消息才存 D1 明文。
