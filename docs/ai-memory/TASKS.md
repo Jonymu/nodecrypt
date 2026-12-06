@@ -23,9 +23,10 @@
 | A14 | 自定义头像（profiles + 文件存储） | DONE |
 | A15 | 群聊按 ID 加入 | DONE |
 | A16 | 链接预览卡片（/api/unfurl） | DONE |
-| A17 | 项目改名 Skylark + Worker/域名迁移 | DONE（旧 Worker 待删） |
+| A17 | 项目改名 Skylark（仓库/包/界面/镜像） | DONE |
+| A20 | Worker 服务名改 `skylark-chat`（需在 Cloudflare 控制台重连 Workers Builds） | TODO |
 | A18 | TURN 支持（对称 NAT 通话） | TODO |
-| A19 | 旧 `nodecrypt` Worker 下线与旧后端清理 | TODO |
+| A19 | 旧后端清理；闲置 `skylark-chat` Worker 清理 | TODO |
 
 ## 已知限制（不排期）
 

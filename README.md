@@ -39,7 +39,7 @@ npm run build
 npx wrangler deploy
 ```
 
-推送到 `main` 会触发 Cloudflare Workers Builds 与 Docker 构建。自定义域名在 Cloudflare 控制台绑定到 `skylark-chat` 这个 Worker。
+推送到 `main` 会触发 Cloudflare Workers Builds 与 Docker 构建。自定义域名绑定到该 Worker（本仓库的 Builds 项目沿用内部名 `nodecrypt`；界面/仓库已改名 Skylark）。
 
 本地开发：
 
@@ -99,7 +99,7 @@ npm run dev
 
 ## 📦 与上游的区别
 
-- 项目名从 NodeCrypt 改为 **Skylark / 云雀**，Worker、Docker 镜像、包名同步更名。
+- 项目名从 NodeCrypt 改为 **Skylark / 云雀**，Docker 镜像、包名、仓库同步更名；Worker 内部服务名沿用 `nodecrypt`（Cloudflare Workers Builds 绑定）。
 - 移除房间制，改为账号制：唯一 ID、好友、群、头像、文件、通话、链接预览。
 - 文件不再只依赖 KV/R2，默认走 Telegram。
 - Secret Chat 改为“服务端与本机都不存”。

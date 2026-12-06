@@ -4,7 +4,7 @@
 
 ## 是什么
 
-纯 Web 的账号制聊天：唯一 ID + 密码登录，1:1/群聊、好友、文件、1:1 语音视频通话、链接预览、头像；消息默认存 Cloudflare D1，Secret Chat 端到端加密且不留记录。由 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt) 的账号分支演化而来，已改名为 Skylark / 云雀，独立维护，ISC。线上：<https://chat.120985.xyz>（Worker 名 `skylark-chat`）。
+纯 Web 的账号制聊天：唯一 ID + 密码登录，1:1/群聊、好友、文件、1:1 语音视频通话、链接预览、头像；消息默认存 Cloudflare D1，Secret Chat 端到端加密且不留记录。由 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt) 的账号分支演化而来，已改名为 Skylark / 云雀，独立维护，ISC。线上：<https://chat.120985.xyz>（Worker 内部名仍是 `nodecrypt`，Cloudflare Workers Builds 绑定旧项目；仓库/包/界面已改名 Skylark）。
 
 ## 定位与信任模型
 
@@ -39,7 +39,7 @@
 - 文件已用两个真实账号验证（KV 路径）：上传 → 发文件消息 → 对方下载，内容一致；Telegram 路径已实现并有单测，尚未用真实 bot 跑 E2E。
 - 好友/头像/群加入/非好友限制/链接预览：2026-12-06 用 3 个真实账号跑 HTTP E2E，23/23 通过；测试数据待清理。
 - 通话信令：两个真实账号 WebSocket 验证好友 offer 转发、非好友 `friend_required` 拒绝，2/2 通过；WebRTC 媒体未在无头环境验证。
-- 项目已改名 Skylark：Worker `skylark-chat`，`chat.120985.xyz` 已从 `nodecrypt` 迁移到新 Worker；旧 Worker 暂留。
+- 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、Docker 镜像、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
 - 测试：42/42（账号、会话、好友、Secret 加密、Telegram 上传下载、旧 v2 原语）；CI / Cloudflare / Docker 构建通过。
 
 ## 关键决策
