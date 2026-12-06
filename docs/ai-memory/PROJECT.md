@@ -1,52 +1,75 @@
-# 项目现状 / Project
+# NodeCrypt · 项目记忆
 
-## 目标
+> 2026-12-06 瘦身：只维护 `MEMORY_INDEX.md` / `PROJECT.md` / `TASKS.md` / `BUGS.md`。
+> 原 ARCHITECTURE / DEVELOPMENT / DECISIONS / TESTS / SESSION_LOG 已合并进本文件并删除。
 
-NodeCrypt 是一个**无需注册的端到端加密聊天室**：房间名 + 可选密码进房，消息、私聊、通话信令在浏览器之间加密，服务器只做密文转发。公开实例：<https://chat.120985.xyz>。
+## 是什么
 
-安全定位（2026-12-06 定稿）：本项目**自己部署、自己用**，部署者可信。目标是端到端加密 + 防网络旁观者/中间人/房间外的人；**不承诺对抗部署者或托管方**（浏览器端代码由服务器下发，协议无法消除）。原“可验证零知识”路线已否决，分析归档在 `docs/security/ZERO-KNOWLEDGE.md`。
+无需注册的端到端加密聊天室，纯浏览器使用。fork 自 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt)，独立维护，ISC。公开实例：<https://chat.120985.xyz>。
 
-## 来源与定位
+## 定位与信任模型（2026-12-06 定稿）
 
-- fork 自 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt)，已独立分叉：新增 SFU 多人通话、本地聊天记录、私聊线程、房间目录、链接预览、中英双语与主题。
-- 不跟随上游同步，上游改动需手动挑选。
-- 许可证：ISC（`LICENSE`）。
-- 部署配置与镜像（`ghcr.io/jonymu/nodecrypt`）只针对本仓库。
+- **自己部署、自己用，部署者可信**；端到端加密，服务器不持有密钥、不存储消息。
+- 不承诺对抗部署者/托管方：前端 JS 由服务器下发，协议无法消除这一点。
+- **永远 Web**：不做原生 APP、不做浏览器扩展客户端。
+- 3 人以上通话走 SFU，DTLS-SRTP 在 SFU 终止，**媒体对服务器可见**。
 
-## 功能（均可在代码中找到实现）
+## 技术栈与架构
 
-| 功能 | 入口 |
-|---|---|
-| 房间 + 密码；同房名不同密码视为不同房间 | `client/js/room.js`、`client/js/NodeCrypt.js` |
-| 私聊（独立线程、本机保存、双侧头像昵称） | `room.js`、`chat.js` |
-| 图片/视频/GIF/语音内联，其他文件分卷压缩传输 | `util.media.js`、`util.file.js`、`util.voice.js` |
-| 引用、撤回、@ 提醒、未读角标 | `util.composer.js`、`chat.js` |
-| 1:1 WebRTC；3–6 人自动切 SFU，失败回退 mesh | `util.webrtc.js`、`sfu.js`、`worker/sfu.js` |
-| 本地聊天记录（localStorage，可关） | `util.history.js`、`util.historyViewer.js` |
-| 公开房间目录（仅列出有人的房间） | `util.directory.js`、`worker/index.js` |
-| 链接预览（可关，服务端抓 OpenGraph） | `util.linkPreview.js`、`worker/unfurl.js` |
-| 昵称唯一、进入前验证密码、随机密码生成 | `room.js`、`ui.js` |
+- 前端：原生 ESM + Vite 6，无框架；`DOMPurify` 渲染；WebCrypto + `elliptic` + `aes-js` + `js-chacha20`。
+- Worker：`worker/index.js` + 单个 Durable Object `chat-room`（`idFromName('chat-room')`）；静态资源走 ASSETS；`/api/rooms`、`/api/unfurl`、`/api/sfu/*` 都在 Worker。
+- Docker：`server/server.js`（`ws`）+ nginx；没有 `/api/*` 与 SFU。
+- 协议：WS；传输层 AES-256-CBC（服务端可解，仅路由）；对等层 Curve25519 + `XOR sha256(密码)` + ChaCha20；房间 id = `sha256(房名)`，服务器按 hash 分组、不校验密码。
+- 客户端模块：`main.js` 装配、`NodeCrypt.js` 加密/连接、`room.js` 状态机、`chat.js` 渲染、`ui.js` 登录/成员、`util.*` 各职能。
+- v2 基础件（未接入）：`client/js/v2/aead.mjs`（HKDF/AES-GCM/计数器）、`client/js/v2/spake2.mjs`（RFC 9382 SPAKE2）。
 
-## 技术栈
+## 数据与限制
 
-- 前端：原生 ES Module + Vite 6，无框架；密码学用 WebCrypto + `elliptic` + `aes-js` + `js-chacha20` + `js-sha256`；渲染安全用 `DOMPurify`。
-- 后端 A（主）：Cloudflare Worker + 单个 Durable Object（`chat-room`），静态资源走 ASSETS。
-- 后端 B（Docker）：`server/server.js`（`ws`）+ nginx；**没有** `/api/rooms`、`/api/unfurl`、`/api/sfu`。
-- 构建：`vite build` → `dist/`；部署：`wrangler deploy`。
+- 单帧中转上限 8MB（含所有接收者密文）；内联图片 8MB / 视频 3MB / 音频 5MB（源文件）。
+- 本地历史：`nodecrypt_history_v1`，每房间 120 条 / 约 120KB，最多 20 个房间；明文。
+- 公开目录：DO storage，最多 200 个、30 天 TTL；只列出有人的房间。
+- 通话最多 6 人；输入框 15 字符上限。
 
 ## 当前状态（2026-12-06）
 
-- `npm ci` / `npm run build` / `wrangler deploy --dry-run` 均通过；见 `TESTS.md`。
-- **没有 lint 配置**；有 `npm test`（12 个用例，覆盖 v2 AEAD 与 SPAKE2 原语），CI 会跑。
-- 依赖告警：仅剩 `elliptic` 的 “risky implementation”（无修复），见 `BUGS.md`。
-- 信任模型：自部署/自用、部署者可信；README「威胁模型」已按此收敛。协议本身未改。
-- **可验证零知识路线已否决**（D12）：不计划扩展客户端、SAS/TOFU、媒体 E2EE。`client/js/v2/` 的 AEAD/SPAKE2 基础件保留但未接入，作为可选加固。
+- `main` 绿：GitHub Actions、Cloudflare 生产构建、Docker 构建。
+- 测试：`npm test` 12 个用例（v2 AEAD 5 + SPAKE2 7，RFC 向量全过）；只覆盖原语，未接入协议。
+- 依赖：仅 `elliptic` 有 low 告警（无修复）；`dompurify`/`ws`/`bn.js` 已升级。
+- `docs/security/ZERO-KNOWLEDGE.md` 已归档，不代表路线图。
 
-## 非目标
+## 关键决策（压缩）
 
-- 不做账号体系、好友关系、服务端消息存储。
-- 元数据不隐藏：服务器仍能看到房间 hash、在线人数、消息大小与时序。
-- 端点被入侵、屏幕/麦克风被其他应用读取，不在协议能解决的范围内。
-- 不承诺对恶意部署者或托管方保密（自部署/自用，信任部署者）。
-- 不承诺逐消息前向保密（无 ratchet）。
-- 不做原生 APP、浏览器扩展客户端；产品永远是 Web。
+- **D1** 与上游分叉、独立维护。
+- **D2** 前端不用框架，Vite 只打包。
+- **D3** 所有房间共用一个 DO（简单，规模上限低）。
+- **D4** 房间密码 `XOR sha256`（非 PAKE；自用定位下接受边界）。
+- **D5** RSA 私钥存 DO storage，空闲时按 24h 节奏轮换（不是“仅内存”）。
+- **D6** 超限发送显式失败、保留草稿（2026-12-06）。
+- **D7** debug 日志默认关闭。
+- **D8** CI 的 audit 非阻塞（elliptic 无修复）。
+- **D9** 不为了凑 AGENTS 清单创建空文档；本次进一步瘦身为 4 份记忆。
+- **D10→D12** 曾选“可验证零知识”，后因“永远 Web + 自部署自用”**否决**，改为信任部署者。
+- **D11** PAKE 选 SPAKE2（CPace 的 hash-to-curve 成本高）；向量通过，但**不接入**。
+
+## 工作流（2026-12-06 更新）
+
+- **所有推送直接到 `main`**，不建 PR、不等预览检查。
+- 推送前集中跑一次 `npm run verify`：`npm test` + build + `wrangler deploy --dry-run` + `node --check`。
+- 记忆只改差异，不整篇重写。
+- 破坏性操作仍需先问：强推/改公共历史、删远程分支、改协议、真实费用、生产数据。
+
+## 常用命令
+
+```bash
+npm ci
+npm run verify   # test + build + dry-run + syntax
+npm run dev      # wrangler dev（先 build）
+npm run deploy
+docker build -t nodecrypt .
+```
+
+## 测试现状
+
+- `npm test` → `node --test test/*.test.mjs`，CI 会跑。
+- 覆盖：HKDF RFC 5869、AES-GCM 与 `node:crypto` 互操作、篡改/AAD、计数器边界；SPAKE2 RFC 9382 四组向量、错误密码、畸形点、随机标量。
+- 未覆盖：协议状态机、重放窗口、浏览器 E2E、Docker 镜像构建。

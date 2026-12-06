@@ -2,10 +2,10 @@
 
 > **状态：已归档，不实施（2026-12-06）**
 > 维护者确认本项目为“自己部署、自己用”，部署者可信，选择方案 A（信任部署者）。
-> 本文保留作为威胁模型分析与未来参考，**不代表路线图**；`client/js/v2/` 的 AEAD/SPAKE2 基础件保留但暂不接入。决策见 `docs/ai-memory/DECISIONS.md` D12。
+> 本文保留作为威胁模型分析与未来参考，**不代表路线图**；`client/js/v2/` 的 AEAD/SPAKE2 基础件保留但暂不接入。决策见 `docs/ai-memory/PROJECT.md` 的「关键决策」。
 
 - 状态：**Draft**（2026-12-06），未实现，不改变现有协议
-- 关联：`README.md` 威胁模型、`docs/ai-memory/DECISIONS.md` D10、`docs/ai-memory/TASKS.md`
+- 关联：`README.md` 威胁模型、`docs/ai-memory/PROJECT.md`、`docs/ai-memory/TASKS.md`
 - 一句话：v1 的端到端加密只在“部署者与下发的前端代码都可信”时成立；v2 要让它**在托管方主动作恶时也不成立**，代价是必须换客户端分发方式，而不只是换几个算法。
 
 ---
@@ -59,7 +59,7 @@
 ### 4.2 密钥认证
 
 - **长期身份**：每用户每设备一对 Ed25519 身份密钥（扩展本地生成，可导出迁移）；指纹 = 公钥哈希的短码/emoji 形式。
-- **每次会话**：**SPAKE2**（RFC 9382，P-256；原计划 CPace，见 `DECISIONS.md` D11）把房间密码变成有“在线猜测上限”的 PAKE，得到 `pake_secret`（即 RFC 的 `Ke`）。密码不离开客户端。
+- **每次会话**：**SPAKE2**（RFC 9382，P-256；原计划 CPace，见 PROJECT 关键决策）把房间密码变成有“在线猜测上限”的 PAKE，得到 `pake_secret`（即 RFC 的 `Ke`）。密码不离开客户端。
 - **绑定**：`transcript = H(version ‖ room_hash ‖ sorted(member: id ‖ identity_pub) ‖ eph_a ‖ eph_b)`；`prk = HKDF(pake_secret, salt=transcript, info="nodecrypt-v2")`。
 - **SAS**：`HKDF(prk, "sas")` 取 6 位数字 / 4 个 emoji，双方带外比对。
 - **TOFU**：首次见到的身份指纹存本地；指纹变化时强提示（类似 Signal 安全号码变更）。
@@ -140,7 +140,7 @@ v2 载荷（AES-256-GCM）：
 ## 8. 未决问题（需要维护者拍板）
 
 1. 客户端形态：**扩展（推荐）** / Tauri / 两者都做。
-2. ~~PAKE：CPace / SPAKE2~~ → **已定 SPAKE2**（RFC 9382 向量全过，见 D11）。
+2. ~~PAKE：CPace / SPAKE2~~ → **已定 SPAKE2**（RFC 9382 向量全过，见 PROJECT 关键决策）。
 3. 多人通话：**先限制 2 人（推荐）** / 投入 SFrame E2EE。
 4. v1 兼容：**只读保留（推荐）** / 完全移除。
 5. 验证模式是否强制随机密码：**是（推荐）**，空密码/短密码直接拒绝或强警告。
