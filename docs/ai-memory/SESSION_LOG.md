@@ -1,0 +1,44 @@
+# 会话记录 / Session Log
+
+> 追加式记录；新会话写最上面。只写实际做过的事和真实结果。
+
+## 2026-12-06 · 修复 P1 + 建立长期记忆
+
+**分支**：`fix/audit-followups`（基于 `87cbe2f`）
+
+**做了什么**
+
+1. 超限消息显式失败：`client/js/NodeCrypt.js` 增加 `MAX_RELAY_BYTES`，`sendChannelMessage`/`sendDirectMessage` 超限返回 `false`；`client/js/main.js` 改为统一走 `sendDirectMessage`，失败时提示并保留草稿，不再本地回显；新增 `system.send_failed` 中英文案。
+2. `worker/utils.js`：`logEvent` 的 `debug` 级别默认关闭（原条件恒为 true）。
+3. 依赖：`dompurify` 3.2.6 → 3.5.1，`server` 的 `ws` → 7.5.14；锁文件把 `bn.js` 升到 4.12.3（手工改单条，避免整表重解析）。
+4. 新增 `.github/workflows/ci.yml`：`npm ci` → `npm run build` → `wrangler deploy --dry-run` → `node --check server/server.js` → 非阻塞 audit。
+5. README 中英文：改写“无数据库/24h 轮换/防中间人/前向安全”等不准确表述，新增「威胁模型与信任边界」表。
+6. 建立 `docs/ai-memory/` 九个文件。
+
+**验证**
+
+- `npm ci`、`npm run build`（137 modules，4.68s）、`wrangler deploy --dry-run`、`node --check` 全部通过。
+- `npm audit --omit=dev`：仅剩 `elliptic` low（无修复）；`server` 0 漏洞。
+- 未验证：浏览器端真实握手与发送回归（环境内 `wrangler dev` 因 workerd mmap 失败）。
+
+**提交**（Conventional Commits，`fix/audit-followups`）
+
+- `fix(client): report failed relay sends instead of echoing them`
+- `fix(worker): stop debug logging every frame`
+- `chore(deps): address known dependency advisories`
+- `ci: build and bundle check on push and PR`
+- `docs: correct security claims and add project memory`
+
+**下一步**
+
+- P0 协议决策：带外指纹/PAKE、AEAD、SFU 鉴权（见 `TASKS.md`）。
+- 端到端手测与最小单元测试。
+
+---
+
+## 2026-12-06 · 首次接手：仓库审计（只读）
+
+- 克隆 `87cbe2f`，通读 51 个文件（client 12k 行 JS / 5.4k 行 CSS、worker 1.1k、server 0.6k）。
+- `npm ci` / `npm run build` / `wrangler deploy --dry-run` 通过；`npm audit` 发现 dompurify、ws、elliptic 告警。
+- 结论：工程结构清晰、渲染侧转义到位；主要风险在“服务器诚实”这一隐含前提、RSA 层无实际认证、超限消息静默丢弃、无测试/CI。
+- 本轮未修改任何文件。
