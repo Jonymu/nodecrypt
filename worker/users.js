@@ -16,8 +16,8 @@ export async function handleUserSearch(request, env, url, user) {
 	const escaped = query.replace(/[\\%_]/g, '\\$&');
 	try {
 		const rows = await env.DB.prepare(
-			"SELECT id, username FROM users WHERE username_lower LIKE ? ESCAPE '\\' AND id <> ? " +
-			'ORDER BY username_lower LIMIT 20'
+			"SELECT id, handle, display_name FROM users WHERE handle_lower LIKE ? ESCAPE '\\' AND id <> ? " +
+			'ORDER BY handle_lower LIMIT 20'
 		).bind(`%${escaped}%`, user.id).all();
 		return json({ users: rows.results || [] });
 	} catch (error) {

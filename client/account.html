@@ -14,8 +14,12 @@
 			<p class="auth-sub" id="auth-sub">登录你的账号</p>
 			<form id="auth-form" autocomplete="on">
 				<label class="field">
-					<span>用户名</span>
-					<input id="auth-username" name="username" type="text" maxlength="32" autocomplete="username" required>
+					<span>ID（唯一，用于登录/搜索/加好友）</span>
+					<input id="auth-username" name="handle" type="text" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username" required>
+				</label>
+				<label class="field hidden" id="display-field">
+					<span>名称（随意，可不填）</span>
+					<input id="auth-display" name="display_name" type="text" maxlength="32" autocomplete="nickname">
 				</label>
 				<label class="field">
 					<span>密码</span>
@@ -71,13 +75,13 @@
 			</div>
 
 			<div id="tab-direct" class="tab-panel">
-				<input id="user-search" type="search" placeholder="搜索用户名" autocomplete="off">
+				<input id="user-search" type="search" placeholder="搜索 ID" autocomplete="off">
 				<div id="user-results" class="results"></div>
 			</div>
 
 			<div id="tab-group" class="tab-panel hidden">
 				<input id="group-title" type="text" maxlength="64" placeholder="群名称">
-				<input id="group-search" type="search" placeholder="搜索并添加成员" autocomplete="off">
+				<input id="group-search" type="search" placeholder="搜索 ID 并添加成员" autocomplete="off">
 				<div id="group-results" class="results"></div>
 				<div id="group-selected" class="chips"></div>
 				<button id="create-group" type="button" class="primary">创建群聊</button>

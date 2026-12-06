@@ -6,8 +6,9 @@
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
-  username TEXT NOT NULL,
-  username_lower TEXT NOT NULL UNIQUE,
+  handle TEXT NOT NULL,
+  handle_lower TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   created_at INTEGER NOT NULL

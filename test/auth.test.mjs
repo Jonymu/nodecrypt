@@ -2,15 +2,22 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeUsername, validPassword, hashPassword, verifyPassword } from '../worker/auth.js';
+import { normalizeHandle, normalizeDisplayName, validPassword, hashPassword, verifyPassword } from '../worker/auth.js';
 
-test('normalizeUsername trims, collapses spaces and rejects bad input', () => {
-	assert.equal(normalizeUsername('  Alice  '), 'Alice');
-	assert.equal(normalizeUsername('a   b'), 'a b');
-	assert.equal(normalizeUsername(''), null);
-	assert.equal(normalizeUsername('   '), null);
-	assert.equal(normalizeUsername('a'.repeat(33)), null);
-	assert.equal(normalizeUsername('bad\u0000name'), null);
+test('normalizeHandle enforces the ID charset and length', () => {
+	assert.equal(normalizeHandle('  Alice_01  '), 'Alice_01');
+	assert.equal(normalizeHandle('ab'), null);
+	assert.equal(normalizeHandle('a b'), null);
+	assert.equal(normalizeHandle('a'.repeat(32)), 'a'.repeat(32));
+	assert.equal(normalizeHandle('a'.repeat(33)), null);
+});
+
+test('normalizeDisplayName allows free-form names but rejects empty/control', () => {
+	assert.equal(normalizeDisplayName('  Alice  '), 'Alice');
+	assert.equal(normalizeDisplayName('a   b'), 'a b');
+	assert.equal(normalizeDisplayName(''), null);
+	assert.equal(normalizeDisplayName('a'.repeat(33)), null);
+	assert.equal(normalizeDisplayName('bad\u0000name'), null);
 });
 
 test('validPassword enforces the length window', () => {

@@ -1,7 +1,8 @@
 // 账号与会话 / Accounts and sessions
 //
-// 用户名 + 密码注册；服务端生成 user_id，密码用 PBKDF2-SHA256 加盐哈希，
-// 会话 token 只存 SHA-256，客户端拿 httpOnly cookie。绑定 DB（D1）才启用。
+// 注册需要：唯一 ID（handle，登录/搜索/加好友都用它）+ 随意名称 + 密码。
+// 密码 PBKDF2-SHA256 加盐哈希；会话 token 只存 SHA-256，客户端拿 httpOnly cookie。
+// 绑定 DB（D1）才启用。
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 150000;
@@ -45,11 +46,19 @@ async function sha256Hex(value) {
 	return Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function normalizeUsername(value) {
-	const username = String(value || '').replace(/\s+/g, ' ').trim();
-	if (username.length < 1 || username.length > 32) return null;
-	if (/[\u0000-\u001f\u007f]/.test(username)) return null;
-	return username;
+// 唯一 ID：3-32 位字母数字下划线，大小写不敏感
+export function normalizeHandle(value) {
+	const handle = String(value || '').trim();
+	if (!/^[A-Za-z0-9_]{3,32}$/.test(handle)) return null;
+	return handle;
+}
+
+// 显示名称：随意，1-32 字符，不参与唯一性
+export function normalizeDisplayName(value) {
+	const name = String(value || '').replace(/\s+/g, ' ').trim();
+	if (name.length < 1 || name.length > 32) return null;
+	if (/[\u0000-\u001f\u007f]/.test(name)) return null;
+	return name;
 }
 
 export function validPassword(value) {
@@ -110,8 +119,9 @@ export async function requireUser(request, env) {
 	const token = readCookie(request, COOKIE);
 	if (!token) return null;
 	const user = await env.DB.prepare(
-		'SELECT u.id AS id, u.username AS username FROM sessions s ' +
-		'JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name ' +
+		'FROM sessions s JOIN users u ON u.id = s.user_id ' +
+		'WHERE s.token_hash = ? AND s.expires_at > ?'
 	).bind(await sha256Hex(token), Date.now()).first();
 	return user || null;
 }
@@ -141,13 +151,14 @@ async function register(request, env) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
 	const body = await readJson(request);
-	const username = normalizeUsername(body && body.username);
-	if (!username) return json({ error: 'username must be 1-32 characters' }, 400);
+	const handle = normalizeHandle(body && body.handle);
+	if (!handle) return json({ error: 'ID must be 3-32 letters, numbers or underscores' }, 400);
+	const displayName = normalizeDisplayName(body && body.display_name) || handle;
 	if (!validPassword(body && body.password)) return json({ error: 'password must be 6-128 characters' }, 400);
 
-	const lower = username.toLowerCase();
-	const existing = await env.DB.prepare('SELECT id FROM users WHERE username_lower = ?').bind(lower).first();
-	if (existing) return json({ error: 'username already taken' }, 409);
+	const lower = handle.toLowerCase();
+	const existing = await env.DB.prepare('SELECT id FROM users WHERE handle_lower = ?').bind(lower).first();
+	if (existing) return json({ error: 'this ID is already taken' }, 409);
 
 	const salt = randomBytes(16);
 	const hash = await hashPassword(body.password, salt);
@@ -155,32 +166,35 @@ async function register(request, env) {
 	const now = Date.now();
 	try {
 		await env.DB.prepare(
-			'INSERT INTO users (id, username, username_lower, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-		).bind(id, username, lower, hash, b64(salt), now).run();
+			'INSERT INTO users (id, handle, handle_lower, display_name, password_hash, password_salt, created_at) ' +
+			'VALUES (?, ?, ?, ?, ?, ?, ?)'
+		).bind(id, handle, lower, displayName, hash, b64(salt), now).run();
 	} catch (error) {
-		return json({ error: 'username already taken' }, 409);
+		return json({ error: 'this ID is already taken' }, 409);
 	}
 
 	const session = await createSession(env, id, request);
-	return json({ user: { id, username } }, 201, { 'set-cookie': session.cookie });
+	return json({ user: { id, handle, display_name: displayName } }, 201, { 'set-cookie': session.cookie });
 }
 
 async function login(request, env) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
 	const body = await readJson(request);
-	const username = normalizeUsername(body && body.username);
-	if (!body || !username || typeof body.password !== 'string') return json({ error: 'bad credentials' }, 400);
+	const handle = normalizeHandle(body && body.handle);
+	if (!body || !handle || typeof body.password !== 'string') return json({ error: 'bad credentials' }, 400);
 
 	const user = await env.DB.prepare(
-		'SELECT id, username, password_hash, password_salt FROM users WHERE username_lower = ?'
-	).bind(username.toLowerCase()).first();
+		'SELECT id, handle, display_name, password_hash, password_salt FROM users WHERE handle_lower = ?'
+	).bind(handle.toLowerCase()).first();
 	if (!user || !(await verifyPassword(body.password, user.password_salt, user.password_hash))) {
-		return json({ error: 'wrong username or password' }, 401);
+		return json({ error: 'wrong ID or password' }, 401);
 	}
 
 	const session = await createSession(env, user.id, request);
-	return json({ user: { id: user.id, username: user.username } }, 200, { 'set-cookie': session.cookie });
+	return json({
+		user: { id: user.id, handle: user.handle, display_name: user.display_name }
+	}, 200, { 'set-cookie': session.cookie });
 }
 
 async function logout(request, env) {

@@ -28,7 +28,9 @@ const els = {
 	authSubmit: $('#auth-submit'),
 	authSwitch: $('#auth-switch'),
 	authError: $('#auth-error'),
-	username: $('#auth-username'),
+	handle: $('#auth-username'),
+	display: $('#auth-display'),
+	displayField: $('#display-field'),
 	password: $('#auth-password'),
 	meName: $('#me-name'),
 	meId: $('#me-id'),
@@ -58,19 +60,20 @@ function showAuth(mode) {
 	state.authMode = mode;
 	els.appView.classList.add('hidden');
 	els.authView.classList.remove('hidden');
-	els.authSub.textContent = mode === 'login' ? '登录你的账号' : '创建一个新账号';
+	els.authSub.textContent = mode === 'login' ? '用 ID 和密码登录' : '创建账号：ID 唯一，名称随意';
 	els.authSubmit.textContent = mode === 'login' ? '登录' : '注册';
 	els.authSwitch.textContent = mode === 'login' ? '没有账号？注册' : '已有账号？登录';
 	els.password.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+	els.displayField.classList.toggle('hidden', mode === 'login');
 	setAuthError('');
-	els.username.focus();
+	els.handle.focus();
 }
 
 function showApp() {
 	els.authView.classList.add('hidden');
 	els.appView.classList.remove('hidden');
-	els.meName.textContent = state.me.username;
-	els.meId.textContent = state.me.id.slice(0, 8) + '…';
+	els.meName.textContent = state.me.display_name || state.me.handle;
+	els.meId.textContent = '@' + state.me.handle;
 }
 
 function formatTime(ts) {
@@ -274,9 +277,9 @@ function resultButton(user, onClick) {
 	button.type = 'button';
 	button.className = 'result';
 	const name = document.createElement('span');
-	name.textContent = user.username;
+	name.textContent = user.display_name || user.handle;
 	const id = document.createElement('small');
-	id.textContent = user.id.slice(0, 8);
+	id.textContent = '@' + user.handle;
 	button.appendChild(name);
 	button.appendChild(id);
 	button.addEventListener('click', onClick);
@@ -296,7 +299,7 @@ async function searchUsers(query, target) {
 		for (const user of users) {
 			target.appendChild(resultButton(user, async () => {
 				try {
-					const data = await api.createDirect(user.id);
+					const data = await api.createDirect(user.handle);
 					closeModal();
 					await loadChats();
 					await openChat(data.chat);
@@ -316,9 +319,9 @@ async function groupSearchUsers(query) {
 	try {
 		const data = await api.searchUsers(query.trim());
 		for (const user of data.users || []) {
-			if (state.selected.has(user.username)) continue;
+			if (state.selected.has(user.handle)) continue;
 			els.groupResults.appendChild(resultButton(user, () => {
-				state.selected.set(user.username, user);
+				state.selected.set(user.handle, user);
 				renderSelected();
 				groupSearchUsers(query);
 			}));
@@ -330,15 +333,15 @@ async function groupSearchUsers(query) {
 
 function renderSelected() {
 	els.groupSelected.innerHTML = '';
-	for (const [username, user] of state.selected) {
+	for (const [handle, user] of state.selected) {
 		const chip = document.createElement('span');
 		chip.className = 'chip';
-		chip.textContent = username;
+		chip.textContent = '@' + handle;
 		const remove = document.createElement('button');
 		remove.type = 'button';
 		remove.textContent = '×';
 		remove.addEventListener('click', () => {
-			state.selected.delete(username);
+			state.selected.delete(handle);
 			renderSelected();
 		});
 		chip.appendChild(remove);
@@ -370,11 +373,11 @@ function bindEvents() {
 		setAuthError('');
 		els.authSubmit.disabled = true;
 		try {
-			const username = els.username.value;
+			const handle = els.handle.value;
 			const password = els.password.value;
 			const data = state.authMode === 'login'
-				? await api.login(username, password)
-				: await api.register(username, password);
+				? await api.login(handle, password)
+				: await api.register(handle, els.display.value, password);
 			state.me = data.user;
 			showApp();
 			await loadChats();

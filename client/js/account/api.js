@@ -38,12 +38,12 @@ export async function me() {
 	}
 }
 
-export function register(username, password) {
-	return sendJson('/api/auth/register', 'POST', { username, password });
+export function register(handle, displayName, password) {
+	return sendJson('/api/auth/register', 'POST', { handle, display_name: displayName, password });
 }
 
-export function login(username, password) {
-	return sendJson('/api/auth/login', 'POST', { username, password });
+export function login(handle, password) {
+	return sendJson('/api/auth/login', 'POST', { handle, password });
 }
 
 export function logout() {
@@ -58,12 +58,12 @@ export function chatDetail(chatId) {
 	return request('/api/chats/' + encodeURIComponent(chatId));
 }
 
-export function createDirect(userId) {
-	return sendJson('/api/chats', 'POST', { type: 'direct', user_id: userId });
+export function createDirect(handle) {
+	return sendJson('/api/chats', 'POST', { type: 'direct', handle });
 }
 
-export function createGroup(title, usernames) {
-	return sendJson('/api/chats', 'POST', { type: 'group', title, member_usernames: usernames });
+export function createGroup(title, handles) {
+	return sendJson('/api/chats', 'POST', { type: 'group', title, member_handles: handles });
 }
 
 export function messages(chatId, { before, after, limit = 50 } = {}) {

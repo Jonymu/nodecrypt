@@ -55,7 +55,7 @@ async function membership(env, chatId, userId) {
 
 async function peerOf(env, chatId, userId) {
 	return env.DB.prepare(
-		'SELECT u.id AS id, u.username AS username FROM chat_members cm ' +
+		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name FROM chat_members cm ' +
 		'JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? AND cm.user_id <> ? LIMIT 1'
 	).bind(chatId, userId).first();
 }
@@ -73,23 +73,29 @@ async function chatSummary(env, chatId, userId) {
 	return {
 		id: chat.id,
 		type: chat.type,
-		title: chat.type === 'direct' ? (peer && peer.username) || 'Direct chat' : chat.title,
+		title: chat.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : chat.title,
 		peer,
 		createdAt: chat.created_at,
 		lastMessage: last ? { body: String(last.body || '').slice(0, 120), createdAt: last.created_at } : null
 	};
 }
 
-async function createDirect(env, user, peerId) {
-	if (!peerId || peerId === user.id) return { error: 'bad peer', status: 400 };
-	const peer = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(peerId).first();
-	if (!peer) return { error: 'user not found', status: 404 };
+async function createDirect(env, user, body) {
+	const handle = String(body && body.handle || '').trim().toLowerCase();
+	const userId = String(body && body.user_id || '');
+	let peer = null;
+	if (handle) {
+		peer = await env.DB.prepare('SELECT id, handle, display_name FROM users WHERE handle_lower = ?').bind(handle).first();
+	} else if (userId) {
+		peer = await env.DB.prepare('SELECT id, handle, display_name FROM users WHERE id = ?').bind(userId).first();
+	}
+	if (!peer || peer.id === user.id) return { error: 'user not found', status: 404 };
 	const existing = await env.DB.prepare(
 		'SELECT c.id FROM chats c ' +
 		'JOIN chat_members a ON a.chat_id = c.id AND a.user_id = ? ' +
 		'JOIN chat_members b ON b.chat_id = c.id AND b.user_id = ? ' +
 		"WHERE c.type = 'direct' LIMIT 1"
-	).bind(user.id, peerId).first();
+	).bind(user.id, peer.id).first();
 	if (existing) {
 		return { chat: await chatSummary(env, existing.id, user.id), status: 200 };
 	}
@@ -101,7 +107,7 @@ async function createDirect(env, user, peerId) {
 		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
 			.bind(id, user.id, 'member', now),
 		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
-			.bind(id, peerId, 'member', now)
+			.bind(id, peer.id, 'member', now)
 	]);
 	return { chat: await chatSummary(env, id, user.id), status: 201 };
 }
@@ -110,11 +116,14 @@ async function createGroup(env, user, body) {
 	const title = normalizeTitle(body && body.title);
 	if (!title) return { error: 'title must be 1-64 characters', status: 400 };
 	const requested = Array.isArray(body.member_ids) ? body.member_ids.map(String) : [];
-	const names = Array.isArray(body.member_usernames) ? body.member_usernames.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean) : [];
+	const names = Array.isArray(body.member_handles)
+		? body.member_handles.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean)
+		: [];
 	const ids = new Set(requested.filter((id) => id && id !== user.id));
 	for (const name of names) {
-		const row = await env.DB.prepare('SELECT id FROM users WHERE username_lower = ?').bind(name).first();
-		if (row && row.id !== user.id) ids.add(row.id);
+		const row = await env.DB.prepare('SELECT id FROM users WHERE handle_lower = ?').bind(name).first();
+		if (!row) return { error: 'member not found: ' + name, status: 404 };
+		if (row.id !== user.id) ids.add(row.id);
 	}
 	const memberIds = Array.from(ids).slice(0, 50);
 	for (const id of memberIds) {
@@ -157,13 +166,13 @@ async function listChats(env, user) {
 async function listMessages(env, chatId, before, after, limit) {
 	const rows = after > 0
 		? await env.DB.prepare(
-			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
+			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle ' +
 			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at > ? ' +
 			'ORDER BY m.created_at ASC LIMIT ?'
 		).bind(chatId, after, limit).all()
 		: await env.DB.prepare(
-			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
+			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle ' +
 			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
 			'ORDER BY m.created_at DESC LIMIT ?'
@@ -175,6 +184,7 @@ async function listMessages(env, chatId, before, after, limit) {
 		chatId: row.chat_id,
 		senderId: row.sender_id,
 		senderName: row.sender_name,
+		senderHandle: row.sender_handle,
 		kind: row.kind,
 		body: row.body,
 		createdAt: row.created_at
@@ -192,7 +202,7 @@ async function sendMessage(env, chatId, user, body, request) {
 	await env.DB.prepare(
 		'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
 	).bind(id, chatId, user.id, 'text', text, now).run();
-	return { message: { id, chatId, senderId: user.id, senderName: user.username, kind: 'text', body: text, createdAt: now }, status: 201 };
+	return { message: { id, chatId, senderId: user.id, senderName: user.display_name, senderHandle: user.handle, kind: 'text', body: text, createdAt: now }, status: 201 };
 }
 
 async function chatDetail(env, chatId, user) {
@@ -200,7 +210,7 @@ async function chatDetail(env, chatId, user) {
 		.bind(chatId).first();
 	if (!chat) return null;
 	const rows = await env.DB.prepare(
-		'SELECT u.id AS id, u.username AS username, cm.role AS role, cm.joined_at AS joinedAt ' +
+		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, cm.role AS role, cm.joined_at AS joinedAt ' +
 		'FROM chat_members cm JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? ORDER BY cm.joined_at'
 	).bind(chatId).all();
 	const members = rows.results || [];
@@ -208,7 +218,7 @@ async function chatDetail(env, chatId, user) {
 	return {
 		id: chat.id,
 		type: chat.type,
-		title: chat.type === 'direct' ? (peer && peer.username) || 'Direct chat' : chat.title,
+		title: chat.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : chat.title,
 		createdBy: chat.created_by,
 		createdAt: chat.created_at,
 		peer,
@@ -229,7 +239,7 @@ export async function handleChats(request, env, url, user) {
 				if (!body) return json({ error: 'bad body' }, 400);
 				const result = body.type === 'group'
 					? await createGroup(env, user, body)
-					: await createDirect(env, user, String(body.user_id || ''));
+					: await createDirect(env, user, body);
 				if (result.error) return json({ error: result.error }, result.status);
 				return json({ chat: result.chat }, result.status);
 			}
