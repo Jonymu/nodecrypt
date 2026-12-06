@@ -5,7 +5,7 @@
 // 绑定 DB（D1）才启用。
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
-const PBKDF2_ITERATIONS = 150000;
+const PBKDF2_ITERATIONS = 100000; // Workers WebCrypto 上限 100000
 const COOKIE = 'nc_session';
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 10;
@@ -211,12 +211,17 @@ export async function handleAuth(request, env, url) {
 	}
 	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
 
-	if (url.pathname === '/api/auth/register' && request.method === 'POST') return register(request, env);
-	if (url.pathname === '/api/auth/login' && request.method === 'POST') return login(request, env);
-	if (url.pathname === '/api/auth/logout' && request.method === 'POST') return logout(request, env);
-	if (url.pathname === '/api/auth/me' && request.method === 'GET') {
-		const user = await requireUser(request, env);
-		return user ? json({ user }) : json({ error: 'unauthorized' }, 401);
+	try {
+		if (url.pathname === '/api/auth/register' && request.method === 'POST') return await register(request, env);
+		if (url.pathname === '/api/auth/login' && request.method === 'POST') return await login(request, env);
+		if (url.pathname === '/api/auth/logout' && request.method === 'POST') return await logout(request, env);
+		if (url.pathname === '/api/auth/me' && request.method === 'GET') {
+			const user = await requireUser(request, env);
+			return user ? json({ user }) : json({ error: 'unauthorized' }, 401);
+		}
+		return json({ error: 'not found' }, 404);
+	} catch (error) {
+		console.error('[auth]', error && (error.stack || error.message));
+		return json({ error: 'auth failed' }, 500);
 	}
-	return json({ error: 'not found' }, 404);
 }

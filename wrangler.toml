@@ -24,10 +24,7 @@ new_sqlite_classes = ["ChatRoom"]
 crons = ["17 3 * * *"]
 
 # 账号、群聊、消息与云端历史（D1）
-# 先执行：wrangler d1 create nodecrypt
-# 再执行：wrangler d1 execute nodecrypt --remote --file=worker/schema.sql
-# 然后把 database_id 填进来并取消注释：
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "nodecrypt"
-# database_id = "<your-database-id>"
+[[d1_databases]]
+binding = "DB"
+database_name = "nodecrypt"
+database_id = "ec05f813-2536-4fd6-99c3-794146a58d2a"

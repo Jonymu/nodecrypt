@@ -6,10 +6,10 @@
 
 | # | 事项 | 状态 |
 |---|---|---|
-| A1 | D1 schema：users / sessions / chats / chat_members / messages | DONE（`worker/schema.sql`） |
+| A1 | D1 schema：users / sessions / chats / chat_members / messages | DONE（已建库 `nodecrypt` 并建表） |
 | A2 | 注册 / 登录 / 登出 / 会话（PBKDF2 + httpOnly cookie） | DONE（`worker/auth.js`） |
-| A3 | 会话、群、消息 API（明文存储、分页） | DONE（`worker/chats.js`） |
-| A4 | 前端：登录、会话列表、群管理、消息同步 | DONE（`/account.html` MVP，轮询同步） |
+| A3 | 会话、群、消息 API（明文存储、分页） | DONE（已 curl 验证 1:1/群/消息） |
+| A4 | 前端：登录、会话列表、群管理、消息同步 | DONE（`/account` MVP，轮询同步） |
 | A5 | 1:1 Secret Chat（E2EE，**不存记录**） | TODO |
 | A6 | 移除房间模式与旧云端历史 | TODO |
 
