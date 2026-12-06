@@ -74,8 +74,17 @@ export function messages(chatId, { before, after, limit = 50 } = {}) {
 	return request('/api/chats/' + encodeURIComponent(chatId) + '/messages?' + params.toString());
 }
 
-export function sendMessage(chatId, body) {
-	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body });
+export function sendMessage(chatId, body, kind = 'text') {
+	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body, kind });
+}
+
+export async function uploadFile(file) {
+	const form = new FormData();
+	form.append('file', file, file.name || 'file');
+	const response = await fetch('/api/files', { method: 'POST', body: form });
+	const data = await response.json().catch(() => ({}));
+	if (!response.ok || !data.file) throw new Error(data.error || 'upload failed');
+	return data;
 }
 
 export function searchUsers(query) {

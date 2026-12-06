@@ -31,6 +31,18 @@ export function normalizeBody(value) {
 	return body;
 }
 
+export function normalizeFileBody(value) {
+	if (typeof value !== 'string' || value.length > 4000) return null;
+	let data = null;
+	try { data = JSON.parse(value); } catch (error) { return null; }
+	if (!data || !/^[0-9a-f-]{36}$/i.test(String(data.fileId || ''))) return null;
+	const name = String(data.name || '').slice(0, 180);
+	const size = Number(data.size);
+	const mime = String(data.mime || '').slice(0, 100);
+	if (!name || !Number.isFinite(size) || size <= 0) return null;
+	return { fileId: String(data.fileId), name, size, mime };
+}
+
 export function clampLimit(value, fallback = 50, max = 100) {
 	const limit = Number(value);
 	if (!Number.isFinite(limit) || limit <= 0) return fallback;
@@ -68,17 +80,29 @@ async function chatSummary(env, chatId, userId) {
 	).bind(chatId).first();
 	if (!chat) return null;
 	const last = await env.DB.prepare(
-		'SELECT body, created_at FROM messages WHERE chat_id = ? AND deleted = 0 ' +
+		'SELECT kind, body, created_at FROM messages WHERE chat_id = ? AND deleted = 0 ' +
 		'ORDER BY created_at DESC LIMIT 1'
 	).bind(chatId).first();
 	const peer = chat.type === 'direct' ? await peerOf(env, chatId, userId) : null;
+	let preview = '';
+	if (last) {
+		preview = String(last.body || '');
+		if (last.kind === 'file') {
+			try {
+				const file = JSON.parse(last.body);
+				preview = '📎 ' + (file.name || '文件');
+			} catch (error) {
+				preview = '📎 文件';
+			}
+		}
+	}
 	return {
 		id: chat.id,
 		type: chat.type,
 		title: chat.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : chat.title,
 		peer,
 		createdAt: chat.created_at,
-		lastMessage: last ? { body: String(last.body || '').slice(0, 120), createdAt: last.created_at } : null
+		lastMessage: last ? { body: preview.slice(0, 120), createdAt: last.created_at } : null
 	};
 }
 
@@ -199,16 +223,27 @@ async function listMessages(env, chatId, before, after, limit) {
 async function sendMessage(env, chatId, user, body, request) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 	if (!allowSend(ip)) return { error: 'too many messages, slow down', status: 429 };
-	const text = normalizeBody(body && body.body);
-	if (!text) return { error: 'body must be 1-' + MESSAGE_MAX + ' characters', status: 400 };
+	const kind = body && body.kind === 'file' ? 'file' : 'text';
+	let text = '';
+	if (kind === 'file') {
+		const file = normalizeFileBody(body && body.body);
+		if (!file) return { error: 'bad file message', status: 400 };
+		const row = await env.DB.prepare('SELECT owner_id FROM files WHERE id = ?').bind(file.fileId).first();
+		if (!row) return { error: 'file not found', status: 404 };
+		if (row.owner_id !== user.id) return { error: 'not your file', status: 403 };
+		text = JSON.stringify(file);
+	} else {
+		text = normalizeBody(body && body.body);
+		if (!text) return { error: 'body must be 1-' + MESSAGE_MAX + ' characters', status: 400 };
+	}
 	const id = crypto.randomUUID();
 	const now = Date.now();
 	await env.DB.prepare(
 		'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-	).bind(id, chatId, user.id, 'text', text, now).run();
+	).bind(id, chatId, user.id, kind, text, now).run();
 	const message = {
 		id, chatId, senderId: user.id, senderName: user.display_name,
-		senderHandle: user.handle, kind: 'text', body: text, createdAt: now
+		senderHandle: user.handle, kind, body: text, createdAt: now
 	};
 	await pushToChatMembers(env, chatId, { type: 'message', chatId, message });
 	return { message, status: 201 };

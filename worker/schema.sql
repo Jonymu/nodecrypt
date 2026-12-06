@@ -58,3 +58,16 @@ CREATE TABLE IF NOT EXISTS history (
   ciphertext TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+-- 账号版文件元数据；实际字节存 R2（FILES）或 KV（FILES_KV）
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mime TEXT NOT NULL DEFAULT '',
+  storage TEXT NOT NULL DEFAULT 'kv',
+  storage_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_owner ON files (owner_id);

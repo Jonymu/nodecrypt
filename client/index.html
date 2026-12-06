@@ -57,6 +57,8 @@
 			</header>
 			<div id="messages" class="messages"></div>
 			<form id="composer" class="composer hidden">
+				<button id="attach-file" type="button" class="attach" title="发送文件" aria-label="发送文件">📎</button>
+				<input id="file-input" type="file" hidden multiple>
 				<textarea id="message-input" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
 				<button type="submit" class="primary">发送</button>
 			</form>

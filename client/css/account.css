@@ -285,3 +285,17 @@ button { cursor: pointer; }
 }
 .hint { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
 .secret-item .chat-item-title span:first-child { color: #ffd166; }
+
+.composer .attach {
+	border: 1px solid var(--line);
+	background: var(--panel-2);
+	color: var(--text);
+	border-radius: 10px;
+	padding: 0 12px;
+	font-size: 18px;
+	line-height: 1;
+}
+.file-msg { display: flex; flex-direction: column; gap: 6px; }
+.file-msg a { color: inherit; text-decoration: underline; word-break: break-all; }
+.file-msg .file-meta { color: var(--muted); font-size: 11px; }
+.file-msg img, .file-msg video { max-width: min(420px, 70vw); border-radius: 8px; display: block; }

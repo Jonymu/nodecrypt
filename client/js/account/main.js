@@ -53,6 +53,8 @@ const els = {
 	groupResults: $('#group-results'),
 	groupSelected: $('#group-selected'),
 	createGroup: $('#create-group'),
+	attachFile: $('#attach-file'),
+	fileInput: $('#file-input'),
 	secretSearch: $('#secret-search'),
 	secretResults: $('#secret-results')
 };
@@ -166,6 +168,53 @@ async function loadChats() {
 	}
 }
 
+function formatSize(bytes) {
+	const size = Number(bytes) || 0;
+	if (size < 1024) return size + ' B';
+	if (size < 1024 * 1024) return (size / 1024).toFixed(1) + ' KB';
+	return (size / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function fileContent(message) {
+	let data = null;
+	try { data = JSON.parse(message.body); } catch (error) { data = null; }
+	const wrap = document.createElement('div');
+	wrap.className = 'file-msg';
+	if (!data || !data.fileId) {
+		wrap.textContent = message.body;
+		return wrap;
+	}
+	const url = '/api/files/' + encodeURIComponent(data.fileId);
+	const mime = String(data.mime || '');
+	if (/^image\//i.test(mime)) {
+		const img = document.createElement('img');
+		img.src = url;
+		img.alt = data.name || 'image';
+		wrap.appendChild(img);
+	} else if (/^video\//i.test(mime)) {
+		const video = document.createElement('video');
+		video.src = url;
+		video.controls = true;
+		wrap.appendChild(video);
+	} else if (/^audio\//i.test(mime)) {
+		const audio = document.createElement('audio');
+		audio.src = url;
+		audio.controls = true;
+		wrap.appendChild(audio);
+	}
+	const link = document.createElement('a');
+	link.href = url;
+	link.target = '_blank';
+	link.rel = 'noopener noreferrer';
+	link.textContent = data.name || '文件';
+	const meta = document.createElement('span');
+	meta.className = 'file-meta';
+	meta.textContent = formatSize(data.size) + (data.mime ? ' · ' + data.mime : '');
+	wrap.appendChild(link);
+	wrap.appendChild(meta);
+	return wrap;
+}
+
 function messageElement(message) {
 	const mine = message.senderId === state.me.id;
 	const row = document.createElement('div');
@@ -178,7 +227,8 @@ function messageElement(message) {
 	}
 	const body = document.createElement('div');
 	body.className = 'msg-body';
-	body.textContent = message.body;
+	if (message.kind === 'file') body.appendChild(fileContent(message));
+	else body.textContent = message.body;
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.createdAt);
@@ -271,6 +321,7 @@ function openSecret(session) {
 		? 'Secret · 端到端加密 · 指纹 ' + (session.fingerprint || '—')
 		: 'Secret · 等待对方上线…';
 	els.composer.classList.remove('hidden');
+	els.attachFile.classList.add('hidden');
 	renderSecretMessages();
 	els.appView.classList.add('chat-open');
 	renderChatList();
@@ -284,6 +335,7 @@ async function openChat(chat) {
 	els.chatSub.textContent = chat.type === 'group' ? '群聊' : '1:1';
 	els.messages.innerHTML = '';
 	els.composer.classList.remove('hidden');
+	els.attachFile.classList.remove('hidden');
 	state.messages = [];
 	state.lastAt = 0;
 	renderChatList();
@@ -318,6 +370,30 @@ function closeChat() {
 	els.appView.classList.remove('chat-open');
 	state.activeSecret = null;
 	stopPolling();
+}
+
+async function uploadFiles(files) {
+	if (!files || !files.length) return;
+	if (state.activeSecret) { toast('Secret Chat 暂不支持文件'); return; }
+	if (!state.active) { toast('先选择一个会话'); return; }
+	for (const file of files) {
+		if (file.size > 20 * 1024 * 1024) { toast(file.name + ' 超过 20MB'); continue; }
+		try {
+			toast('正在上传 ' + file.name + '…');
+			const data = await api.uploadFile(file);
+			const body = JSON.stringify({
+				fileId: data.file.id,
+				name: data.file.name,
+				size: data.file.size,
+				mime: data.file.mime
+			});
+			const sent = await api.sendMessage(state.active.id, body, 'file');
+			pushMessage(sent.message);
+			loadChats();
+		} catch (error) {
+			toast('上传失败：' + error.message);
+		}
+	}
 }
 
 async function sendCurrent() {
@@ -536,6 +612,12 @@ function bindEvents() {
 	els.groupSearch.addEventListener('input', () => {
 		clearTimeout(state.searchTimer);
 		state.searchTimer = setTimeout(() => groupSearchUsers(els.groupSearch.value), 250);
+	});
+	els.attachFile.addEventListener('click', () => els.fileInput.click());
+	els.fileInput.addEventListener('change', async () => {
+		const files = Array.from(els.fileInput.files || []);
+		els.fileInput.value = '';
+		await uploadFiles(files);
 	});
 	els.secretSearch.addEventListener('input', () => {
 		clearTimeout(state.searchTimer);
