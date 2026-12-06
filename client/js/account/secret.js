@@ -1,14 +1,14 @@
 // 1:1 Secret Chat 客户端 / 1:1 Secret Chat client
 //
-// 公钥经 /api/secret/ws 转发，消息只在本机保存；服务端不落库。
-// 双方需要同时在线才能建立会话。
+// 公钥经 /api/secret/ws 转发；消息只在内存里，刷新/退出即消失。
+// 服务端不落库，本机也不写 localStorage。双方需要同时在线。
 
 import {
 	generateKeyPair, exportPublicKey, deriveSessionKey, importRawKey,
 	encryptText, decryptText, fingerprint
 } from './secretCrypto.mjs';
 
-const STORAGE_KEY = 'nodecrypt_secret_v1';
+const LEGACY_KEY = 'nodecrypt_secret_v1';
 const MAX_MESSAGES = 500;
 
 let sessions = {};
@@ -17,26 +17,8 @@ let socket = null;
 let reconnectTimer = null;
 let started = false;
 
-function readSessions() {
-	try {
-		const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-		return data && typeof data.sessions === 'object' ? data.sessions : {};
-	} catch (error) {
-		return {};
-	}
-}
-
-function persist() {
-	try {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify({ v: 1, sessions }));
-	} catch (error) {
-		console.warn('[secret] persist failed', error);
-	}
-}
-
-function notify(name, detail) {
-	window.dispatchEvent(new CustomEvent(name, { detail }));
-}
+// 只存内存：刷新、退出、关闭标签页后全部消失
+function persist() { /* intentionally empty */ }
 
 function trim(session) {
 	if (session.messages.length > MAX_MESSAGES) {
@@ -150,12 +132,16 @@ async function acceptMessage(data) {
 export function initSecret() {
 	if (started) return;
 	started = true;
-	sessions = readSessions();
+	sessions = {};
+	pending.clear();
+	try { localStorage.removeItem(LEGACY_KEY); } catch (error) { /* ignore */ }
 	connect();
 }
 
 export function closeSecret() {
 	started = false;
+	sessions = {};
+	pending.clear();
 	clearTimeout(reconnectTimer);
 	if (socket) {
 		try { socket.close(); } catch (error) { /* ignore */ }
