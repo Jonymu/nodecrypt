@@ -128,6 +128,7 @@
 				<div class="panel-section">
 					<div class="section-title">创建群聊</div>
 					<input id="group-title" type="text" maxlength="64" placeholder="群名称">
+					<input id="group-custom-id" type="text" maxlength="32" placeholder="群 ID（可选，room 开头；留空自动生成）">
 					<input id="group-search" type="search" placeholder="搜索 ID 并添加成员" autocomplete="off">
 					<div id="group-results" class="results"></div>
 					<div id="group-selected" class="chips"></div>
@@ -135,9 +136,10 @@
 				</div>
 				<div class="panel-section">
 					<div class="section-title">加入已有群聊</div>
-					<input id="group-id" type="text" placeholder="粘贴群 ID（UUID）" autocomplete="off">
+					<input id="group-id" type="text" placeholder="输入群 ID（room…），可搜索" autocomplete="off">
+					<div id="group-join-results" class="results"></div>
 					<button id="join-group" type="button" class="secondary">加入群聊</button>
-					<p class="hint">群 ID 在群聊标题下方，可复制发给朋友；加入后即可收发消息。</p>
+					<p class="hint">群 ID 以 room 开头，在群聊标题下方可复制；加入后即可收发消息。</p>
 				</div>
 			</div>
 

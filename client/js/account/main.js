@@ -70,6 +70,8 @@ const els = {
 	friendRequests: $('#friend-requests'),
 	requestCount: $('#request-count'),
 	groupTitle: $('#group-title'),
+	groupCustomId: $('#group-custom-id'),
+	groupJoinResults: $('#group-join-results'),
 	groupSearch: $('#group-search'),
 	groupResults: $('#group-results'),
 	groupSelected: $('#group-selected'),
@@ -113,6 +115,10 @@ function friendlyError(error) {
 	if (code === 'friend_required') return '加好友后才能发文件和通话；非好友每天只能发一条文字';
 	if (code === 'daily_limit') return '你们还不是好友，每天只能发一条消息，先加好友吧';
 	if (code === 'unauthorized') return '登录已过期，请重新登录';
+	if (code === 'group id already taken') return '这个群 ID 已被占用，换一个';
+	if (code === 'group not found') return '群不存在，检查群 ID';
+	if (code === 'group id must be room + 3-28 chars' || code === 'group id must start with room') return '群 ID 必须以 room 开头，长度 4–32 位';
+	if (code === 'failed to allocate group id') return '群 ID 生成失败，请重试';
 	return code || '操作失败';
 }
 
@@ -182,7 +188,7 @@ function chatAvatarData(chat) {
 
 function chatSubtitle(chat) {
 	if (!chat) return '';
-	if (chat.type === 'group') return '群聊 · ' + (chat.members ? chat.members.length + ' 人 · ' : '') + 'ID ' + chat.id;
+	if (chat.type === 'group') return '群聊 · ' + (chat.members ? chat.members.length + ' 人 · ' : '') + 'ID ' + (chat.groupId || chat.id);
 	if (chat.friend) return '好友 · @' + ((chat.peer && chat.peer.handle) || '');
 	return '非好友 · 每天 1 条消息';
 }
@@ -633,7 +639,9 @@ function openModal() {
 	els.friendSearch.value = '';
 	els.friendResults.innerHTML = '';
 	els.groupTitle.value = '';
+	els.groupCustomId.value = '';
 	els.groupSearch.value = '';
+	els.groupJoinResults.innerHTML = '';
 	els.groupResults.innerHTML = '';
 	els.groupId.value = '';
 	els.secretSearch.value = '';
@@ -952,10 +960,12 @@ async function createGroup() {
 		return;
 	}
 	try {
-		const data = await api.createGroup(title, Array.from(state.selected.keys()));
+		const groupId = els.groupCustomId.value.trim();
+		const data = await api.createGroup(title, Array.from(state.selected.keys()), groupId);
 		closeModal();
 		await loadChats();
 		await openChat(data.chat);
+		if (data.chat.groupId) toast('群 ID：' + data.chat.groupId);
 	} catch (error) {
 		els.modalError.textContent = friendlyError(error);
 	}
@@ -975,6 +985,53 @@ async function joinGroup() {
 		toast(data.joined ? '已加入群聊' : '你已在这个群里');
 	} catch (error) {
 		els.modalError.textContent = friendlyError(error);
+	}
+}
+
+async function searchGroups(query) {
+	els.groupJoinResults.innerHTML = '';
+	if (!query.trim()) return;
+	try {
+		const data = await api.searchGroups(query.trim());
+		const groups = data.groups || [];
+		if (!groups.length) {
+			els.groupJoinResults.innerHTML = '<div class="empty">没有找到群聊</div>';
+			return;
+		}
+		for (const group of groups) {
+			const row = document.createElement('div');
+			row.className = 'result';
+			const main = document.createElement('div');
+			main.className = 'result-main';
+			const name = document.createElement('div');
+			name.className = 'result-name';
+			name.textContent = group.title;
+			const id = document.createElement('small');
+			id.textContent = (group.groupId || group.id) + ' · ' + group.members + ' 人';
+			main.appendChild(name);
+			main.appendChild(id);
+			const action = document.createElement('button');
+			action.type = 'button';
+			action.className = 'mini';
+			action.textContent = group.joined ? '进入' : '加入';
+			action.addEventListener('click', async (event) => {
+				event.stopPropagation();
+				try {
+					const joined = await api.joinGroup(group.groupId || group.id);
+					closeModal();
+					await loadChats();
+					await openChat(joined.chat);
+					toast(joined.joined ? '已加入群聊' : '你已在这个群里');
+				} catch (error) {
+					els.modalError.textContent = friendlyError(error);
+				}
+			});
+			row.appendChild(main);
+			row.appendChild(action);
+			els.groupJoinResults.appendChild(row);
+		}
+	} catch (error) {
+		els.groupJoinResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
 	}
 }
 
@@ -1146,6 +1203,10 @@ function bindEvents() {
 		els.fileInput.value = '';
 		await uploadFiles(files);
 	});
+	els.groupId.addEventListener('input', () => {
+		clearTimeout(state.groupIdTimer);
+		state.groupIdTimer = setTimeout(() => searchGroups(els.groupId.value), 260);
+	});
 	els.createGroup.addEventListener('click', createGroup);
 	els.joinGroup.addEventListener('click', joinGroup);
 
@@ -1179,11 +1240,12 @@ function bindEvents() {
 	els.back.addEventListener('click', closeChat);
 	els.chatSub.addEventListener('click', async () => {
 		if (!state.active || state.active.type !== 'group') return;
+		const groupId = state.active.groupId || state.active.id;
 		try {
-			await navigator.clipboard.writeText(state.active.id);
-			toast('群 ID 已复制');
+			await navigator.clipboard.writeText(groupId);
+			toast('群 ID 已复制：' + groupId);
 		} catch (error) {
-			toast(state.active.id);
+			toast(groupId);
 		}
 	});
 	document.addEventListener('keydown', (event) => {

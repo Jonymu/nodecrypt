@@ -62,8 +62,14 @@ export function createDirect(handle) {
 	return sendJson('/api/chats', 'POST', { type: 'direct', handle });
 }
 
-export function createGroup(title, handles) {
-	return sendJson('/api/chats', 'POST', { type: 'group', title, member_handles: handles });
+export function createGroup(title, handles, groupId) {
+	const body = { type: 'group', title, member_handles: handles };
+	if (groupId) body.group_id = groupId;
+	return sendJson('/api/chats', 'POST', body);
+}
+
+export function searchGroups(query) {
+	return request('/api/chats/discover?q=' + encodeURIComponent(query));
 }
 
 export function messages(chatId, { before, after, limit = 50 } = {}) {

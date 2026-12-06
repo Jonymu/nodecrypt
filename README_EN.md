@@ -9,7 +9,7 @@ Live demo: <https://chat.120985.xyz>
 ## ✨ Features
 
 - **Accounts**: unique ID (3–32 letters/digits/underscore, case-insensitive) plus a free display name; the ID is used to log in, search and add friends.
-- **1:1 & groups**: find people by ID or create a group. Every group has an ID and anyone with that ID can join — no invite required.
+- **1:1 & groups**: find people by ID or create a group. Every group has a unique ID starting with `room` (custom suffix allowed), searchable and joinable without an invite.
 - **Friends**: send a request by ID; once accepted, messaging/files/calls are unrestricted.
 - **Non-friend limits**: one text message per 24 hours per direction in a 1:1 chat; files and calls are blocked until you become friends.
 - **Files**: stored on a Telegram bot by default (K-Vault style), falling back to R2/KV. Images, video and audio render inline.
@@ -20,6 +20,8 @@ Live demo: <https://chat.120985.xyz>
 - **Realtime**: Durable Object WebSocket push with 15-second HTTP polling fallback.
 
 ## 🚀 Deploy (Cloudflare Workers)
+
+Existing databases need the group-ID migration: `npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-group-id.sql`.
 
 ```bash
 npm ci
@@ -32,7 +34,7 @@ npm run build
 npx wrangler deploy
 ```
 
-Pushes to `main` trigger Cloudflare Workers Builds and the Docker build. Bind your custom domain to the `skylark-chat` Worker.
+Pushes to `main` trigger Cloudflare Workers Builds and the Docker build. Bind your custom domain to the Worker (this repo's Builds project uses the internal name `nodecrypt`; the UI/repo are Skylark).
 
 ## ⚙️ Configuration
 

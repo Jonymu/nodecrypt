@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS chats (
   type TEXT NOT NULL CHECK (type IN ('direct', 'group')),
   title TEXT NOT NULL DEFAULT '',
   created_by TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  group_handle TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chat_members (
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS chat_members (
   PRIMARY KEY (chat_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members (user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chats_group_handle ON chats (group_handle) WHERE group_handle IS NOT NULL;
 
 -- 默认云消息：body 为明文；Secret Chat 以后另加 encrypted 表/字段
 CREATE TABLE IF NOT EXISTS messages (

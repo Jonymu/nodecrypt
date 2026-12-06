@@ -22,10 +22,10 @@
 
 ## 数据与限制
 
-- D1 表：`users`、`sessions`、`chats`、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）。
+- D1 表：`users`、`sessions`、`chats`（含 `group_handle`）、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）。
 - 文件字节：优先 Telegram（`TG_BOT_TOKEN` + `TG_CHAT_ID`，`sendDocument` 上传、`getFile` 流式下载）；未配置时用 R2 `FILES`，再退回 KV `FILES_KV`。云 Bot API 单文件 20MB；自建 local Bot API（`TG_API_BASE` + `TG_MAX_MB`）可到 2GB。前端上限读 `/api/files/config`。
 - 好友：`pending` 单行、`accepted` 双方各一行；非好友 1:1 每方向 24 小时 1 条文字，不能发文件/通话（服务端 `messageGate` 与 DO `call-*` 校验）。
-- 群：群 ID 即 UUID，任何人可 `POST /api/chats/join` 加入；群消息不受好友限制。
+- 群：唯一 `room` ID（`room[a-z0-9_]{3,28}`，可自定义后缀，留空自动生成 8 位），`GET /api/chats/discover?q=` 搜索，`POST /api/chats/join {id}` 加入（兼容旧 UUID）；群消息不受好友限制。
 - 文件上限按存储：Telegram 云 API 20MB、KV 20MB、R2 20MB；前端从 `/api/files/config` 读取。
 - Secret Chat：消息只在内存，刷新/退出即消失；单会话最多 500 条。
 - 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100；PBKDF2-SHA256 100000 次（Workers 上限）。
@@ -36,13 +36,16 @@
 - D1 `nodecrypt` 已绑定；注册/登录、按 ID 搜索、1:1、群、消息分页已用真实请求验证。
 - Secret Chat 已用两个真实账号 + WebSocket 跑通 offer/answer 和加密消息；发送后 D1 `messages` 计数为 0。
 - 普通消息实时推送已用两个真实账号验证：建会话/发消息后，对方 socket 立即收到 `update` 和 `message`。
-- 文件已用两个真实账号验证（KV 路径）：上传 → 发文件消息 → 对方下载，内容一致；Telegram 路径已实现并有单测，尚未用真实 bot 跑 E2E。
-- 好友/头像/群加入/非好友限制/链接预览：2026-12-06 用 3 个真实账号跑 HTTP E2E，23/23 通过；测试数据待清理。
+- 文件：KV 路径此前已验证；Telegram 已在生产配置并验证真实上传/下载（66B PNG 一致，Range 返回 206 `bytes 0-7/66`），`/api/files/config` 返回 `storage=telegram`、上限 20MB。
+- 好友/头像/群加入/非好友限制/链接预览：2026-12-06 用 3 个真实账号跑 HTTP E2E，23/23 通过；之后群 ID 专项 E2E（自定义/重复 409/自动生成/搜索/加入）通过，测试数据已清理。
 - 通话信令：两个真实账号 WebSocket 验证好友 offer 转发、非好友 `friend_required` 拒绝，2/2 通过；WebRTC 媒体未在无头环境验证。
 - 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、Docker 镜像、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
-- 测试：42/42（账号、会话、好友、Secret 加密、Telegram 上传下载、旧 v2 原语）；CI / Cloudflare / Docker 构建通过。
+- 测试：44/44（账号、会话、好友、群 ID、Secret 加密、Telegram 上传下载、旧 v2 原语）；CI / Cloudflare / Docker 构建通过。
 
 ## 关键决策
+
+- 群用 `room…` 可见 ID（内部仍保留 UUID 主键）；群可搜索/直接加入，不强制邀请。
+- 文件存储默认 Telegram，`TG_BOT_TOKEN` / `TG_CHAT_ID` 已配置到生产 Worker。
 
 - 账号模型：唯一 ID（handle）+ 随意名称 + 密码；登录/搜索/加人用 ID。
 - 默认消息明文存 D1；只有 Secret Chat 是 E2EE。
@@ -79,5 +82,5 @@ npm run deploy
 
 ## 测试现状
 
-- `npm test`：42 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、Telegram 上传下载、Secret 加密、v2 AEAD/SPAKE2）。
+- `npm test`：44 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密、v2 AEAD/SPAKE2）。
 - 未覆盖：浏览器 UI 手测、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连。

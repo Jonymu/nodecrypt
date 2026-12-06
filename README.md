@@ -9,7 +9,7 @@
 ## ✨ 功能
 
 - **账号**：唯一 ID（3–32 位字母/数字/下划线，大小写不敏感）+ 随意名称；ID 用于登录、搜索、加好友。
-- **1:1 与群聊**：按 ID 找人或建群；群有独立 ID，任何人拿到群 ID 都能加入，不需要被邀请。
+- **1:1 与群聊**：按 ID 找人或建群；群有唯一 ID（`room` 开头，可自定义后缀），可搜索、复制、直接加入，不需要邀请。
 - **好友**：搜索 ID 发申请，对方通过后成为好友；`/api/friends` 管理。
 - **非好友限制**：1:1 里每天只能发 1 条文字；不能发文件、不能语音/视频通话。加好友后无限制。
 - **文件**：默认存 Telegram 机器人（参考 K-Vault），未配置时退回 R2 / KV；图片/视频/音频内联，其它文件下载。
@@ -40,6 +40,12 @@ npx wrangler deploy
 ```
 
 推送到 `main` 会触发 Cloudflare Workers Builds 与 Docker 构建。自定义域名绑定到该 Worker（本仓库的 Builds 项目沿用内部名 `nodecrypt`；界面/仓库已改名 Skylark）。
+
+已有旧库升级群 ID 字段（新库跳过）：
+
+```bash
+npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-group-id.sql
+```
 
 本地开发：
 
@@ -72,6 +78,7 @@ npm run dev
 - 关系对称：接受后双方各存一行 `accepted`；删除好友会同时删两边。
 - 非好友 1:1：每个方向每 24 小时 1 条文字；发文件返回 `friend_required`，第二条消息返回 `daily_limit`。
 - 群聊不受好友限制；群成员都能发言。
+- 群 ID 格式 `room[a-z0-9_]{3,28}`；创建时可只填后缀（自动补 `room`），留空则自动生成。搜索接口 `GET /api/chats/discover?q=`，加入 `POST /api/chats/join {id}` 同时兼容旧 UUID。
 - 通话在服务端也会校验好友关系，非好友的 `call-*` 信令直接拒绝。
 
 ## 📞 通话

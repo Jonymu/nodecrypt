@@ -8,6 +8,8 @@ import { areFriends, friendIdSet } from './friends.js';
 
 const MESSAGE_MAX = 4000;
 const TITLE_MAX = 64;
+const GROUP_ID_RE = /^room[a-z0-9_]{3,28}$/;
+const GROUP_ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 120;
 const sendHits = new Map();
@@ -30,6 +32,22 @@ export function normalizeBody(value) {
 	const body = value.trim();
 	if (!body || body.length > MESSAGE_MAX) return null;
 	return body;
+}
+
+// 群 ID：显示/搜索/加入都用它，必须以 room 开头；用户只输后缀时自动补 room。
+export function normalizeGroupId(value) {
+	let raw = String(value || '').trim().toLowerCase();
+	if (!raw) return null;
+	if (!raw.startsWith('room')) raw = 'room' + raw;
+	return GROUP_ID_RE.test(raw) ? raw : null;
+}
+
+export function randomGroupId(random = Math.random) {
+	let id = 'room';
+	for (let i = 0; i < 8; i += 1) {
+		id += GROUP_ID_CHARS[Math.floor(random() * GROUP_ID_CHARS.length)];
+	}
+	return id;
 }
 
 export function normalizeFileBody(value) {
@@ -87,7 +105,7 @@ export function messageGate({ chatType, isFriend, kind, sentToday, limit = 1 }) 
 
 async function chatSummary(env, chatId, userId, friendSet = null) {
 	const chat = await env.DB.prepare(
-		'SELECT id, type, title, created_at FROM chats WHERE id = ?'
+		'SELECT id, type, title, created_at, group_handle FROM chats WHERE id = ?'
 	).bind(chatId).first();
 	if (!chat) return null;
 	const last = await env.DB.prepare(
@@ -116,6 +134,7 @@ async function chatSummary(env, chatId, userId, friendSet = null) {
 		title: chat.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : chat.title,
 		peer,
 		friend,
+		groupId: chat.type === 'group' ? (chat.group_handle || '') : '',
 		createdAt: chat.created_at,
 		lastMessage: last ? { body: preview.slice(0, 120), createdAt: last.created_at } : null
 	};
@@ -157,6 +176,23 @@ async function createDirect(env, user, body) {
 async function createGroup(env, user, body) {
 	const title = normalizeTitle(body && body.title);
 	if (!title) return { error: 'title must be 1-64 characters', status: 400 };
+
+	const requestedGroup = String((body && body.group_id) || '').trim();
+	let groupHandle = '';
+	if (requestedGroup) {
+		groupHandle = normalizeGroupId(requestedGroup);
+		if (!groupHandle) return { error: 'group id must be room + 3-28 chars', status: 400 };
+		const taken = await env.DB.prepare('SELECT 1 AS ok FROM chats WHERE group_handle = ?').bind(groupHandle).first();
+		if (taken) return { error: 'group id already taken', status: 409 };
+	} else {
+		for (let attempt = 0; attempt < 6 && !groupHandle; attempt += 1) {
+			const candidate = randomGroupId();
+			const taken = await env.DB.prepare('SELECT 1 AS ok FROM chats WHERE group_handle = ?').bind(candidate).first();
+			if (!taken) groupHandle = candidate;
+		}
+		if (!groupHandle) return { error: 'failed to allocate group id', status: 500 };
+	}
+
 	const requested = Array.isArray(body.member_ids) ? body.member_ids.map(String) : [];
 	const names = Array.isArray(body.member_handles)
 		? body.member_handles.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean)
@@ -175,8 +211,8 @@ async function createGroup(env, user, body) {
 	const chatId = crypto.randomUUID();
 	const now = Date.now();
 	const statements = [
-		env.DB.prepare('INSERT INTO chats (id, type, title, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
-			.bind(chatId, 'group', title, user.id, now),
+		env.DB.prepare('INSERT INTO chats (id, type, title, created_by, created_at, group_handle) VALUES (?, ?, ?, ?, ?, ?)')
+			.bind(chatId, 'group', title, user.id, now, groupHandle),
 		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
 			.bind(chatId, user.id, 'owner', now)
 	];
@@ -285,7 +321,7 @@ async function sendMessage(env, chatId, user, body, request) {
 }
 
 async function chatDetail(env, chatId, user) {
-	const chat = await env.DB.prepare('SELECT id, type, title, created_by, created_at FROM chats WHERE id = ?')
+	const chat = await env.DB.prepare('SELECT id, type, title, created_by, created_at, group_handle FROM chats WHERE id = ?')
 		.bind(chatId).first();
 	if (!chat) return null;
 	const rows = await env.DB.prepare(
@@ -307,15 +343,44 @@ async function chatDetail(env, chatId, user) {
 		peer,
 		friend,
 		joinable: chat.type === 'group',
+		groupId: chat.type === 'group' ? (chat.group_handle || '') : '',
 		members
 	};
 }
 
+async function searchGroups(env, user, query) {
+	const q = String(query || '').trim().toLowerCase();
+	if (!q) return [];
+	const escaped = q.replace(/[\\%_]/g, '\\$&');
+	const rows = await env.DB.prepare(
+		'SELECT c.id, c.title, c.group_handle, c.created_at, ' +
+		'(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id = c.id) AS members, ' +
+		'EXISTS(SELECT 1 FROM chat_members m WHERE m.chat_id = c.id AND m.user_id = ?) AS joined ' +
+		"FROM chats c WHERE c.type = 'group' AND (c.group_handle LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\') " +
+		'ORDER BY c.created_at DESC LIMIT 20'
+	).bind(user.id, `%${escaped}%`, `%${escaped}%`).all();
+	return (rows.results || []).map((row) => ({
+		id: row.id,
+		groupId: row.group_handle || '',
+		title: row.title,
+		members: Number(row.members) || 0,
+		joined: Boolean(row.joined)
+	}));
+}
+
 async function joinGroup(env, user, body) {
-	const id = String(body && body.id || '').trim();
-	if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: 'bad group id', status: 400 };
-	const chat = await env.DB.prepare("SELECT id FROM chats WHERE id = ? AND type = 'group'").bind(id).first();
+	const raw = String((body && body.id) || '').trim().toLowerCase();
+	let chat = null;
+	if (/^[0-9a-f-]{36}$/.test(raw)) {
+		// 兼容旧链接：内部 UUID 仍可加入
+		chat = await env.DB.prepare("SELECT id FROM chats WHERE id = ? AND type = 'group'").bind(raw).first();
+	} else {
+		const groupHandle = normalizeGroupId(raw);
+		if (!groupHandle) return { error: 'group id must start with room', status: 400 };
+		chat = await env.DB.prepare("SELECT id FROM chats WHERE group_handle = ? AND type = 'group'").bind(groupHandle).first();
+	}
 	if (!chat) return { error: 'group not found', status: 404 };
+	const id = chat.id;
 	const existing = await membership(env, id, user.id);
 	if (!existing) {
 		await env.DB.prepare(
@@ -329,6 +394,10 @@ async function joinGroup(env, user, body) {
 export async function handleChats(request, env, url, user) {
 	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
 	try {
+		if (url.pathname === '/api/chats/discover' && request.method === 'GET') {
+			return json({ groups: await searchGroups(env, user, url.searchParams.get('q')) });
+		}
+
 		if (url.pathname === '/api/chats/join' && request.method === 'POST') {
 			const body = await request.json().catch(() => null);
 			const result = await joinGroup(env, user, body);

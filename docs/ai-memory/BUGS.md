@@ -34,7 +34,7 @@
 
 - 优先 Telegram（云 API 20MB 下载上限），未配置时 R2/KV，均 20MB 上限。
 - 没有删除文件的 UI；Secret Chat 不支持文件。
-- Telegram 路径尚未用真实 bot 端到端验证。
+- Telegram 路径已用真实 bot 验证上传/下载/Range。
 
 ### B9 · 没有账号找回/改密
 
