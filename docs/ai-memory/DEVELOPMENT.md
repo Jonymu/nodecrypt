@@ -47,3 +47,9 @@ wrangler secret put CF_REALTIME_APP_SECRET
 - `wrangler dev` 依赖 workerd；在受限容器中可能因 tcmalloc `mmap` 失败而崩溃（本项目验证时遇到过）。这属于环境问题，用 `wrangler deploy --dry-run` 验证打包即可。
 - `npm audit` 的镜像源（如 npmmirror）不实现 audit 接口，需要默认 registry。
 - `package-lock.json` 的 `resolved` 混有 npmmirror 与 npmjs；改锁文件时尽量只动目标条目，避免整表重解析造成巨大 diff。
+
+## 维护者授权（2026-12-06）
+
+- 维护者已授权：Agent 自己开的 PR，在 CI 通过、没有未决决策阻塞时**自行合并**，不必再等确认。
+- 合并方式沿用 rebase merge，保持 `main` 线性；合并后检查 Cloudflare 生产构建与 GitHub Actions 是否通过。
+- 仍然必须先确认：强推/改写公共历史、删除远程分支、生产数据、真实费用、以及会让现有客户端无法工作的破坏性协议变更。
