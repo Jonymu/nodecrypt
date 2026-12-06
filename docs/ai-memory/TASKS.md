@@ -2,14 +2,18 @@
 
 状态：`TODO` 未开始 · `DOING` 进行中 · `DONE` 已完成并验证 · `BLOCKED` 需决策
 
-## P0 · 安全模型（需要方案确认，不擅自改协议）
+## P0 · 可验证零知识 v2（路线已定，见 `docs/security/ZERO-KNOWLEDGE.md`）
 
-| # | 事项 | 状态 | 说明 |
+| # | 阶段 | 事项 | 状态 |
 |---|---|---|---|
-| 1 | 对等密钥认证：指纹/二维码带外比对，或改用 PAKE（SPAKE2/OPAQUE） | TODO | 当前恶意服务器可 MITM；密码是唯一防线 |
-| 2 | 传输层与消息层换 AEAD（AES-GCM / ChaCha20-Poly1305），去掉手写补零 | TODO | 现为 CBC/ChaCha 无 MAC；改动涉及协议兼容 |
-| 3 | 消息计数器/重放窗口 | TODO | 当前无重放保护 |
-| 4 | `/api/sfu/*` 增加会话鉴权与配额 | TODO | 任何访客可创建 session，消耗 Realtime 配额 |
+| 1 | P0 | 设计草案、威胁模型与验收条件 | DOING（`design/zero-knowledge-v2`） |
+| 2 | P1 | CPace + HKDF-SHA256 + AES-256-GCM + 计数器 + 测试向量 | TODO（与客户端形态无关，可先做） |
+| 3 | P2 | Ed25519 身份、SAS 指纹、TOFU、验证状态 UI | TODO |
+| 4 | P3 | 服务端 v2 协商、降级防护、混合房间 | TODO |
+| 5 | P4 | MV3 扩展客户端 + 可复现构建 + Release 校验 | TODO（决定“真零知识”能否成立） |
+| 6 | P5 | 媒体：限制 2 人，或 SFrame / Insertable Streams | TODO（先确认 CF Realtime 支持） |
+| 7 | P6 | CSP、权限、依赖替换（`@noble/curves`）、审计 | TODO |
+| 8 | — | `/api/sfu/*` 鉴权与配额（与信任模型无关，独立做） | TODO |
 
 ## P1 · 已完成（2026-12-06，`fix/audit-followups`）
 

@@ -16,7 +16,7 @@ The cryptographic protocol and the three-layer key design come from upstream —
 
 ## ✨ Features
 
-- **Zero-knowledge chat**: messages, private chats and call signaling are end-to-end encrypted; the server, its host and any network intermediary only ever see ciphertext.
+- **End-to-end encrypted chat**: messages, private chats and call signaling are end-to-end encrypted. In v1 the server sees no plaintext as long as the host is honest; "unreadable even by a malicious host" is the [v2 goal](docs/security/ZERO-KNOWLEDGE.md).
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation the room cannot see. Private chats are their own thread — never mixed into the room timeline — and are stored locally as well. Messages show avatar and nickname on both sides.
 - **Rich messages**: images, GIFs (kept animated), short videos, voice messages and audio files all play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
@@ -69,7 +69,7 @@ The image runs the Node signaling server in `server/server.js`; it has no SFU re
 
 ## 📝 Project Introduction
 
-NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowledge architecture: servers, network intermediaries and even administrators cannot obtain any plaintext message content. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
+NodeCrypt is an end-to-end encrypted chat system. **v1** keeps plaintext away from an honest server; strict, verifiable zero-knowledge (verifiable client code + key authentication) is still in design — see [`docs/security/ZERO-KNOWLEDGE.md`](docs/security/ZERO-KNOWLEDGE.md). All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
 
 ### System Architecture
 
@@ -79,6 +79,8 @@ NodeCrypt is a truly end-to-end encrypted chat system with a complete zero-knowl
 - **Build**: Vite
 
 ## 🔐 Zero-Knowledge Architecture
+
+> **Status**: v1 = end-to-end encryption + trust in the deployer; v2 = verifiable zero-knowledge (in design). The "server blind spot" below describes v1; the strict definition is in the [v2 design](docs/security/ZERO-KNOWLEDGE.md).
 
 ### Core Principles
 
