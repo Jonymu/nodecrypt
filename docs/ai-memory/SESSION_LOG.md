@@ -2,6 +2,16 @@
 
 > 追加式记录；新会话写最上面。只写实际做过的事和真实结果。
 
+## 2026-12-06 · P1b：SPAKE2（RFC 9382）+ 向量验证
+
+- 新增依赖 `@noble/curves@2.4.0`（curve 运算，替换对新增 `elliptic` 的使用）。
+- 新增 `client/js/v2/spake2.mjs`（未接入运行时）：P-256 SPAKE2、M/N 取自 RFC、TT/Hash/Ke/Ka/KcA/KcB/HMAC 确认。
+- 新增 `test/v2-spake2.test.mjs`：RFC Appendix B 4 组向量全过；错误密码、畸形点、随机标量。
+- 选型变更：CPace → SPAKE2，理由记录在 `DECISIONS.md` D11（CPace 的 hash-to-curve 实现与校验成本高）。
+- 验证：`npm test` 12/12、`npm run build`、`wrangler deploy --dry-run`、`npm audit`（仅 elliptic）通过。
+- 未做：密码→w 的慢速 KDF、身份/SAS、协议状态机、接入运行时。
+- 分支：`feat/v2-spake2`。
+
 ## 2026-12-06 · P1a：v2 AEAD/密钥调度 + 单测
 
 - 新增 `client/js/v2/aead.mjs`（**未接入运行时**）：HKDF-SHA256、AES-256-GCM、4B 前缀 + 8B 计数器 nonce、帧 = 计数器 ‖ 密文 ‖ tag、会话密钥不可导出。

@@ -40,7 +40,7 @@ NodeCrypt 是一个**无需注册的端到端加密聊天室**：房间名 + 可
 - **没有自动化测试，没有 lint 配置**；`ci.yml` 在 `fix/audit-followups` 中新增，只做安装、构建、打包、语法检查。
 - 依赖告警：仅剩 `elliptic` 的 “risky implementation”（无修复），见 `BUGS.md`。
 - 已知安全边界（服务器主动作恶可 MITM、密码是唯一防线）已写入 README「威胁模型」；协议本身未改。
-- **v2 可验证零知识**：设计草案已提交（`docs/security/ZERO-KNOWLEDGE.md`），路线 = 扩展客户端 + CPace + SAS/TOFU + AES-GCM；实现未开始。
+- **v2 可验证零知识**：设计草案已提交（`docs/security/ZERO-KNOWLEDGE.md`），路线 = 扩展客户端 + SPAKE2 + SAS/TOFU + AES-GCM；P1 基础件（AEAD/密钥调度、SPAKE2）已落地并有 RFC 向量测试，尚未接入运行时。
 
 ## 非目标
 

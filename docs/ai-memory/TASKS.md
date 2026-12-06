@@ -8,7 +8,8 @@
 |---|---|---|---|
 | 1 | P0 | 设计草案、威胁模型与验收条件 | DOING（`design/zero-knowledge-v2`） |
 | 2a | P1 | HKDF-SHA256 + AES-256-GCM + nonce/计数器 + 单测（RFC 向量、node:crypto 互操作） | DONE（`feat/v2-aead-core`） |
-| 2b | P1 | PAKE 选型与实现（CPace / SPAKE2）+ 标准测试向量 | TODO（下一步） |
+| 2b | P1 | PAKE：SPAKE2（RFC 9382）+ 标准测试向量 | DONE（`feat/v2-spake2`，4/4 向量） |
+| 2c | P1 | 密码 → w 的慢速 KDF 与强度策略（PBKDF2/scrypt） | TODO（下一步） |
 | 3 | P2 | Ed25519 身份、SAS 指纹、TOFU、验证状态 UI | TODO |
 | 4 | P3 | 服务端 v2 协商、降级防护、混合房间 | TODO |
 | 5 | P4 | MV3 扩展客户端 + 可复现构建 + Release 校验 | TODO（决定“真零知识”能否成立） |
