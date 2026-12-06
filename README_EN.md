@@ -1,6 +1,6 @@
 # NodeCrypt
 
-**An open-source end-to-end encrypted chat room** — the server only relays ciphertext and, when it behaves honestly, never sees your messages (see "Threat Model" below).
+**An open-source end-to-end encrypted chat room** — the server only relays ciphertext and never sees your messages. This project is built for **self-hosting and personal use**, so the deployer is trusted; see "Threat Model" below.
 
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
@@ -16,7 +16,7 @@ The cryptographic protocol and the three-layer key design come from upstream —
 
 ## ✨ Features
 
-- **End-to-end encrypted chat**: messages, private chats and call signaling are end-to-end encrypted. In v1 the server sees no plaintext as long as the host is honest; "unreadable even by a malicious host" is the [v2 goal](docs/security/ZERO-KNOWLEDGE.md).
+- **End-to-end encrypted chat**: messages, private chats and call signaling are end-to-end encrypted; the server holds no keys and stores no message content. Built for self-hosting, the deployer is trusted.
 - **Rooms with a password**: the room password participates in key derivation, so rooms with different passwords cannot read each other.
 - **Private chat**: click an avatar to open a 1:1 end-to-end encrypted conversation the room cannot see. Private chats are their own thread — never mixed into the room timeline — and are stored locally as well. Messages show avatar and nickname on both sides.
 - **Rich messages**: images, GIFs (kept animated), short videos, voice messages and audio files all play right in the chat; other files use the chunked batch transfer. Plus emoji, custom avatars, clickable links with preview cards, multiple themes and an English/Chinese UI.
@@ -69,7 +69,7 @@ The image runs the Node signaling server in `server/server.js`; it has no SFU re
 
 ## 📝 Project Introduction
 
-NodeCrypt is an end-to-end encrypted chat system. **v1** keeps plaintext away from an honest server; strict, verifiable zero-knowledge (verifiable client code + key authentication) is still in design — see [`docs/security/ZERO-KNOWLEDGE.md`](docs/security/ZERO-KNOWLEDGE.md). All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
+NodeCrypt is an end-to-end encrypted chat system built for **self-hosting and personal use**: the deployer is trusted, the server holds no keys and stores no message content. It protects against network observers, middleboxes and people outside the room — not against the deployer. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
 
 ### System Architecture
 
@@ -78,15 +78,15 @@ NodeCrypt is an end-to-end encrypted chat system. **v1** keeps plaintext away fr
 - **Transport**: WebSocket, bidirectional in real time
 - **Build**: Vite
 
-## 🔐 Zero-Knowledge Architecture
+## 🔐 End-to-End Encryption Architecture
 
-> **Status**: v1 = end-to-end encryption + trust in the deployer; v2 = verifiable zero-knowledge (in design). The "server blind spot" below describes v1; the strict definition is in the [v2 design](docs/security/ZERO-KNOWLEDGE.md).
+> **Trust model**: built for self-hosting and personal use; the deployer is trusted. We do not claim protection against a malicious deployer — that cannot be achieved while the browser client is served by the same server.
 
 ### Core Principles
 
 - **Blind relay**: an honest server only forwards ciphertext and never parses or stores message content
 - **No stored messages**: messages never reach a database; only the public room directory (name, description, password flag) and the server key pair live in Durable Object storage
-- **End-to-end encryption**: messages, private chats and call signaling are encrypted between clients; the server and network middleboxes cannot read plaintext (as long as the server is honest, see "Threat Model")
+- **End-to-end encryption**: messages, private chats and call signaling are encrypted between clients; the server and network middleboxes cannot read plaintext (with a trusted deployer, see "Threat Model")
 - **No history to recover**: the server stores no ciphertext, so newcomers cannot read earlier messages; local history is plaintext and readable if the device is taken
 - **Anonymous**: no real identity required, temporary anonymous chat is supported
 
@@ -115,20 +115,20 @@ The room password acts as a **key derivation factor**: `Final Shared Key = ECDH_
 
 ### Threat Model and Trust Boundary
 
-"the server cannot read plaintext" holds only while the server is honest. If the operator or a network middlebox actively swaps public keys (clients cannot detect this without out-of-band verification), the room password is the only remaining protection:
+This project is built for **self-hosting and personal use**: the deployer is the user, so a malicious deployer is not part of the threat model. What it protects against is network observers, middleboxes, people outside the room, and a stolen device:
 
 | Scenario | Messages | Notes |
 |---|---|---|
-| Honest server, curious admin | unreadable | the server still sees ciphertext, the room hash, member count, message sizes and timing |
-| Malicious server / MITM, **no password** | **readable** | all keys are negotiated over the same connection, so they can be replaced; an empty password adds nothing |
-| Same, weak password | **offline brute force** | with the ECDH secret in hand, the known JSON structure makes a dictionary attack feasible |
-| Same, 15-char random password | practically unreadable | requires brute-forcing a 15-char random secret |
+| The server (deployer) | unreadable | the deployer is trusted; the server still sees ciphertext, the room hash, member count, message sizes and timing |
+| Network middlebox | unreadable | TLS plus end-to-end encryption, unless the client itself is replaced |
+| Knows the room name, no password | cannot complete the handshake | the server lets them into the channel, but key exchange fails and no message is readable |
+| Other members of the room | cannot see private chats | room broadcasts are visible to members; private messages go to one peer only |
 | Calls with 3+ people over SFU | **server sees audio/video** | DTLS-SRTP terminates at the SFU; chat and signaling stay end-to-end encrypted |
 | Local chat history | plaintext in localStorage | readable if the device or browser profile is taken |
 | Share link `?r=&p=` | character shifting only | not encryption; anyone with the link can recover the room name and password |
 | Public directory / link previews | server sees room name, description, fetched URL | both are opt-in and can be turned off; message content stays encrypted |
 
-Bottom line: **the room password is the real security boundary**. Use the dice button to generate a random one; if you need protection even from the server, use a scheme with out-of-band key fingerprints instead of this default protocol.
+Bottom line: this is a tool for self-hosting and personal/small-group use. The room password is a door threshold that keeps out people who know the room name; **do not treat it as protection against the deployer or host** — the browser client is served by the same server, and no protocol can remove that.
 
 ## 🔄 Complete Encryption Flow
 
@@ -138,7 +138,7 @@ sequenceDiagram
     participant S as Server
     participant O as Other Clients
 
-    Note over C,S: Phase 1: Server identity authentication (RSA-2048)
+    Note over C,S: Phase 1: Server key exchange (RSA-2048)
     C->>S: WebSocket connection
     S->>C: RSA-2048 public key
 
@@ -276,7 +276,7 @@ All cryptography is open source and uses standard algorithms; independent audits
 
 ## ⚠️ Security Recommendations
 
-- **The room password is the security boundary**: use the dice button to generate a 15-char random one. An empty or weak password gives no protection against a malicious server or MITM.
+- **The room password is a door threshold**: use the dice button to generate a 15-char random one to keep out people who know the room name; it is not protection against the deployer.
 - Do not treat a share link as a secret: the room name and password are only obfuscated, not encrypted.
 - Media in calls with 3+ people goes through the SFU; keep calls at 2 people if media must stay off the server.
 - Use a current browser for the security and performance of the crypto APIs.
