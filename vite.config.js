@@ -37,9 +37,12 @@ export default defineConfig({
 		},
 		// Rollup options
 		// Rollup 选项
-		rollupOptions: {			// Input file
-			// 输入文件
-			input: 'client/index.html',
+		rollupOptions: {			// Input files
+			// 输入文件（房间模式 + 账号模式预览）
+			input: {
+				main: 'client/index.html',
+				account: 'client/account.html'
+			},
 			// Output options
 			// 输出选项
 			output: {

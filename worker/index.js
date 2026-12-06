@@ -7,6 +7,7 @@ import { kvaultStatus, handleKvaultUpload } from './kvault.js';
 import { historyStatus, handleHistory } from './history.js';
 import { handleAuth, requireUser } from './auth.js';
 import { handleChats } from './chats.js';
+import { handleUserSearch } from './users.js';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -167,6 +168,13 @@ export default {
     // 账号：注册 / 登录 / 会话
     if (url.pathname.startsWith('/api/auth/')) {
       return handleAuth(request, env, url);
+    }
+
+    // 用户搜索（需要登录）
+    if (url.pathname === '/api/users/search') {
+      const user = await requireUser(request, env);
+      if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleUserSearch(request, env, url, user);
     }
 
     // 会话 / 群 / 消息（需要登录）

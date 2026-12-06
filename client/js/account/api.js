@@ -1,0 +1,83 @@
+// 账号模式 API 客户端 / Account-mode API client
+
+async function request(path, options = {}) {
+	const response = await fetch(path, { credentials: 'same-origin', ...options });
+	let data = null;
+	try {
+		data = await response.json();
+	} catch (error) {
+		data = null;
+	}
+	if (!response.ok) {
+		const error = new Error((data && data.error) || 'HTTP ' + response.status);
+		error.status = response.status;
+		throw error;
+	}
+	return data;
+}
+
+function sendJson(path, method, body) {
+	return request(path, {
+		method,
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(body)
+	});
+}
+
+export function authStatus() {
+	return request('/api/auth/status');
+}
+
+export async function me() {
+	try {
+		const data = await request('/api/auth/me');
+		return data.user;
+	} catch (error) {
+		if (error.status === 401) return null;
+		throw error;
+	}
+}
+
+export function register(username, password) {
+	return sendJson('/api/auth/register', 'POST', { username, password });
+}
+
+export function login(username, password) {
+	return sendJson('/api/auth/login', 'POST', { username, password });
+}
+
+export function logout() {
+	return sendJson('/api/auth/logout', 'POST', {});
+}
+
+export function listChats() {
+	return request('/api/chats');
+}
+
+export function chatDetail(chatId) {
+	return request('/api/chats/' + encodeURIComponent(chatId));
+}
+
+export function createDirect(userId) {
+	return sendJson('/api/chats', 'POST', { type: 'direct', user_id: userId });
+}
+
+export function createGroup(title, usernames) {
+	return sendJson('/api/chats', 'POST', { type: 'group', title, member_usernames: usernames });
+}
+
+export function messages(chatId, { before, after, limit = 50 } = {}) {
+	const params = new URLSearchParams();
+	if (before) params.set('before', String(before));
+	if (after) params.set('after', String(after));
+	params.set('limit', String(limit));
+	return request('/api/chats/' + encodeURIComponent(chatId) + '/messages?' + params.toString());
+}
+
+export function sendMessage(chatId, body) {
+	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body });
+}
+
+export function searchUsers(query) {
+	return request('/api/users/search?q=' + encodeURIComponent(query));
+}

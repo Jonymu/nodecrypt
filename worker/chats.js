@@ -110,8 +110,14 @@ async function createGroup(env, user, body) {
 	const title = normalizeTitle(body && body.title);
 	if (!title) return { error: 'title must be 1-64 characters', status: 400 };
 	const requested = Array.isArray(body.member_ids) ? body.member_ids.map(String) : [];
-	const ids = Array.from(new Set(requested.filter((id) => id && id !== user.id))).slice(0, 50);
-	for (const id of ids) {
+	const names = Array.isArray(body.member_usernames) ? body.member_usernames.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean) : [];
+	const ids = new Set(requested.filter((id) => id && id !== user.id));
+	for (const name of names) {
+		const row = await env.DB.prepare('SELECT id FROM users WHERE username_lower = ?').bind(name).first();
+		if (row && row.id !== user.id) ids.add(row.id);
+	}
+	const memberIds = Array.from(ids).slice(0, 50);
+	for (const id of memberIds) {
 		const exists = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first();
 		if (!exists) return { error: 'member not found', status: 404 };
 	}
@@ -123,7 +129,7 @@ async function createGroup(env, user, body) {
 		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
 			.bind(chatId, user.id, 'owner', now)
 	];
-	for (const id of ids) {
+	for (const id of memberIds) {
 		statements.push(
 			env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
 				.bind(chatId, id, 'member', now)
@@ -148,14 +154,23 @@ async function listChats(env, user) {
 	return chats;
 }
 
-async function listMessages(env, chatId, before, limit) {
-	const rows = await env.DB.prepare(
-		'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
-		'FROM messages m JOIN users u ON u.id = m.sender_id ' +
-		'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
-		'ORDER BY m.created_at DESC LIMIT ?'
-	).bind(chatId, before, limit).all();
-	const messages = (rows.results || []).slice().reverse().map((row) => ({
+async function listMessages(env, chatId, before, after, limit) {
+	const rows = after > 0
+		? await env.DB.prepare(
+			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
+			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
+			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at > ? ' +
+			'ORDER BY m.created_at ASC LIMIT ?'
+		).bind(chatId, after, limit).all()
+		: await env.DB.prepare(
+			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
+			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
+			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
+			'ORDER BY m.created_at DESC LIMIT ?'
+		).bind(chatId, before, limit).all();
+	const messages = (rows.results || []).slice();
+	if (!(after > 0)) messages.reverse();
+	const mapped = messages.map((row) => ({
 		id: row.id,
 		chatId: row.chat_id,
 		senderId: row.sender_id,
@@ -164,7 +179,7 @@ async function listMessages(env, chatId, before, limit) {
 		body: row.body,
 		createdAt: row.created_at
 	}));
-	return messages;
+	return mapped;
 }
 
 async function sendMessage(env, chatId, user, body, request) {
@@ -244,8 +259,9 @@ export async function handleChats(request, env, url, user) {
 			if (!member) return json({ error: 'not a member' }, 403);
 			if (request.method === 'GET') {
 				const before = Number(url.searchParams.get('before')) || Date.now() + 1;
+				const after = Number(url.searchParams.get('after')) || 0;
 				const limit = clampLimit(url.searchParams.get('limit'));
-				const messages = await listMessages(env, chatId, before, limit);
+				const messages = await listMessages(env, chatId, before, after, limit);
 				return json({ messages, hasMore: messages.length === limit });
 			}
 			if (request.method === 'POST') {

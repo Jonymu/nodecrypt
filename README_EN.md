@@ -2,7 +2,7 @@
 
 **An open-source end-to-end encrypted chat room** — the server only relays ciphertext and never sees your messages. This project is built for **self-hosting and personal use**, so the deployer is trusted; see "Threat Model" below.
 
-> **Migration in progress**: moving from room-based chat to accounts (username/password, groups, server-stored messages). The current UI is still room-based; the account, chat and message backends are landing first; the frontend follows in a later stage.
+> **Migration in progress**: moving from room-based chat to accounts (username/password, groups, server-stored messages). Account-mode preview: [/account.html](https://chat.120985.xyz/account.html) (D1 must be bound first). The home page is still room-based.
 
 **[Live demo](https://chat.120985.xyz)** · [中文 README](README.md) · [ISC License](LICENSE)
 
