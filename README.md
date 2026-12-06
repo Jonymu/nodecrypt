@@ -67,6 +67,78 @@ docker run -d --name nodecrypt -p 80:80 nodecrypt
 
 镜像内是 `server/server.js` 的 Node 版信令服务，不含 SFU 中转（3 人以上通话走 mesh），也没有房间目录和链接预览（这两项依赖 Worker 的 `/api/*`，界面里会提示不可用，其余功能不受影响）。推送到 `main` 会自动构建镜像（也可在 Actions 里手动运行 `Docker Build and Push`），也可以直接用预构建版本 `ghcr.io/jonymu/nodecrypt`。
 
+## ⚙️ 配置项与默认值
+
+### Worker 变量 / Secrets
+
+用 `wrangler secret put NAME` 设置；不敏感的项也可以写进 `wrangler.toml` 的 `[vars]`。
+
+| 变量 | 必填 | 默认值 | 作用 |
+|---|---|---|---|
+| `CF_REALTIME_APP_ID` | 否 | 未设置 | Cloudflare Realtime App ID；不设置则 SFU 关闭，3 人以上回退 mesh |
+| `CF_REALTIME_APP_SECRET` | 否 | 未设置 | Realtime App Secret，只留在服务端 |
+| `SFU_MONTHLY_LIMIT_GB` | 否 | `1000` | SFU 月度 egress 预算（GB）；`0`、负数或非数字 = 不限制 |
+| `CF_ACCOUNT_ID` | 否 | 未设置 | 账单校准用的账户 ID；与 token 同时设置才启用 |
+| `CF_API_TOKEN` | 否 | 未设置 | 只需要 `Account → Billing → Read` 权限，用于每日拉取 Realtime 用量 |
+| `CF_REALTIME_METRIC_MATCH` | 否 | `realtime` | 账单记录里匹配 Realtime 计费项的关键字 |
+
+说明：
+
+- SFU 的两个 secret 缺任意一个：`/api/sfu/*` 返回 501，前端自动回退 mesh。
+- 账单校准的两个变量缺任意一个：跳过每日同步，只用本地估算。
+- `SFU_MONTHLY_LIMIT_GB` 与 `CF_REALTIME_METRIC_MATCH` 不敏感，放 `[vars]` 更直观；`CF_API_TOKEN` 必须用 secret。
+- 每日校准 cron 定义在 `wrangler.toml`：`17 3 * * *`（UTC）。
+
+### wrangler.toml
+
+| 字段 | 值 | 说明 |
+|---|---|---|
+| `name` | `nodecrypt` | Worker 名称 |
+| `main` | `worker/index.js` | Worker 入口 |
+| `compatibility_date` | `2024-09-23` | Workers 运行时兼容日期 |
+| `compatibility_flags` | `["nodejs_compat"]` | 允许 `node:crypto` 等内建模块 |
+| `[assets]` | `./dist` | Vite 构建产物；SPA fallback，Worker 优先 |
+| `[durable_objects]` | `CHAT_ROOM` | 房间、目录、流量额度的状态 |
+| `[[migrations]]` | `v1` | `ChatRoom` 使用 SQLite 存储类 |
+| `[triggers]` | `17 3 * * *` | 每日账单校准 |
+
+### 浏览器本地配置
+
+| 键 | 默认值 | 说明 |
+|---|---|---|
+| `settings` | 见下 | 通知、声音、主题、语言、链接预览 |
+| `nodecrypt_ice_servers` | 两个公共 STUN | 自定义 ICE/TURN；写入数组会**替换**默认值 |
+| `nodecrypt_history_v1` | 空 | 本地聊天记录；每房间 120 条 / 约 120KB / 最多 20 个房间 |
+| `nodecrypt_avatars_v1` | 空 | 自定义头像，最多 40 个 |
+| `nodecrypt_last_user` | 空 | 上次使用的昵称 |
+| `nodecrypt_server_key` | — | 历史遗留，只写不读 |
+
+`settings` 默认：`notify=false`、`sound=false`、`theme=theme1`、`linkPreview=true`，语言跟随浏览器。
+
+默认 ICE：
+
+```js
+[
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' }
+]
+```
+
+### 代码内固定限制
+
+| 限制 | 值 |
+|---|---|
+| 单条中转帧 | 8 MB（含所有接收者密文） |
+| 内联媒体源文件 | 图片 8 MB / 视频 3 MB / 音频 5 MB |
+| 通话人数 | 6 |
+| 昵称 / 房名 / 密码 | 15 字符 |
+| 公开房间目录 | 200 个 / 30 天 TTL |
+| SFU 单轨计时上限 | 4 小时 |
+| SFU 会话创建 | 10 次/分钟/IP |
+| `/api/unfurl` | 30 次/分钟/IP（单 isolate） |
+
+> 这些是代码常量，不是环境变量；修改需要改代码。
+
 ## 📝 项目简介
 
 NodeCrypt 是一个端到端加密聊天系统，按**自部署、自用**场景设计：部署者可信，服务器不持有密钥、不存储消息内容。它能防的是网络旁观者、中间人和房间外的人，不是部署者本人。所有加密和解密都在客户端本地完成，服务器仅作为加密数据的盲中继。
@@ -225,7 +297,7 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 #### 流量上限与统计
 
-SFU 媒体不经过 Worker，无法逐字节计量；这里按“被订阅轨道的时长 × 码率”估算（视频 1.2 Mbps、音频 64 kbps），与 Cloudflare 账单会有偏差，只用于兜底。
+SFU 媒体不经过 Worker，无法逐字节计量；这里按“被订阅轨道的时长 × 码率”估算（视频 1.2 Mbps、音频 64 kbps），与 Cloudflare 账单会有偏差，只用于兜底。完整变量、默认值和固定限制见上文「配置项与默认值」。
 
 - 默认每月 **1000 GB**（Realtime 免费额度）；用 `SFU_MONTHLY_LIMIT_GB` 调整，设为 `0` 表示不限制：
 

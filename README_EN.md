@@ -67,6 +67,78 @@ docker run -d --name nodecrypt -p 80:80 nodecrypt
 
 The image runs the Node signaling server in `server/server.js`; it has no SFU relay, so calls with 3+ participants use mesh, and the room directory and link previews (which need the Worker's `/api/*`) show an unavailable hint — everything else works the same. Pushes to `main` build the image automatically (you can also run `Docker Build and Push` manually from the Actions tab), so the prebuilt `ghcr.io/jonymu/nodecrypt` is available too.
 
+## ⚙️ Configuration
+
+### Worker variables / secrets
+
+Set with `wrangler secret put NAME`; non-sensitive values can go into `[vars]` in `wrangler.toml`.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `CF_REALTIME_APP_ID` | no | unset | Cloudflare Realtime App ID; without it SFU is off and 3+ calls fall back to mesh |
+| `CF_REALTIME_APP_SECRET` | no | unset | Realtime App Secret, server side only |
+| `SFU_MONTHLY_LIMIT_GB` | no | `1000` | Monthly SFU egress budget in GB; `0`, negative or non-numeric = unlimited |
+| `CF_ACCOUNT_ID` | no | unset | Account ID for billing reconciliation; enabled only together with the token |
+| `CF_API_TOKEN` | no | unset | Needs `Account → Billing → Read` only; pulls Realtime usage daily |
+| `CF_REALTIME_METRIC_MATCH` | no | `realtime` | Keyword used to match the Realtime billing metric |
+
+Notes:
+
+- Missing either SFU secret: `/api/sfu/*` returns 501 and clients fall back to mesh.
+- Missing either billing variable: the daily sync is skipped and the local estimate is used.
+- `SFU_MONTHLY_LIMIT_GB` and `CF_REALTIME_METRIC_MATCH` are not sensitive; `CF_API_TOKEN` must be a secret.
+- The daily cron lives in `wrangler.toml`: `17 3 * * *` (UTC).
+
+### wrangler.toml
+
+| Field | Value | Purpose |
+|---|---|---|
+| `name` | `nodecrypt` | Worker name |
+| `main` | `worker/index.js` | Worker entry |
+| `compatibility_date` | `2024-09-23` | Workers runtime compatibility date |
+| `compatibility_flags` | `["nodejs_compat"]` | Allows `node:crypto` and friends |
+| `[assets]` | `./dist` | Vite output; SPA fallback, Worker first |
+| `[durable_objects]` | `CHAT_ROOM` | Room, directory and quota state |
+| `[[migrations]]` | `v1` | `ChatRoom` uses SQLite-backed storage |
+| `[triggers]` | `17 3 * * *` | Daily billing reconciliation |
+
+### Browser-local configuration
+
+| Key | Default | Purpose |
+|---|---|---|
+| `settings` | see below | Notifications, sound, theme, language, link previews |
+| `nodecrypt_ice_servers` | two public STUN servers | Custom ICE/TURN; an array **replaces** the defaults |
+| `nodecrypt_history_v1` | empty | Local history; 120 messages / ~120KB per room / 20 rooms |
+| `nodecrypt_avatars_v1` | empty | Custom avatars, up to 40 |
+| `nodecrypt_last_user` | empty | Last used nickname |
+| `nodecrypt_server_key` | — | Legacy, written but never read |
+
+`settings` defaults: `notify=false`, `sound=false`, `theme=theme1`, `linkPreview=true`, language follows the browser.
+
+Default ICE:
+
+```js
+[
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' }
+]
+```
+
+### Fixed limits (code constants)
+
+| Limit | Value |
+|---|---|
+| Relay frame | 8 MB (all recipients' ciphertext included) |
+| Inline media source | image 8 MB / video 3 MB / audio 5 MB |
+| Call participants | 6 |
+| Nickname / room / password | 15 characters |
+| Public directory | 200 rooms / 30-day TTL |
+| SFU track accounting cap | 4 hours |
+| SFU session creation | 10 per minute per IP |
+| `/api/unfurl` | 30 per minute per IP (per isolate) |
+
+> These are code constants, not environment variables.
+
 ## 📝 Project Introduction
 
 NodeCrypt is an end-to-end encrypted chat system built for **self-hosting and personal use**: the deployer is trusted, the server holds no keys and stores no message content. It protects against network observers, middleboxes and people outside the room — not against the deployer. All encryption and decryption happen locally in the client, and the server is only a blind relay for ciphertext.
@@ -225,7 +297,7 @@ The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.j
 
 #### Usage budget
 
-SFU media bypasses the Worker, so usage is estimated from subscribed track-seconds (video 1.2 Mbps, audio 64 kbps). It is approximate and only a spending guard.
+SFU media bypasses the Worker, so usage is estimated from subscribed track-seconds (video 1.2 Mbps, audio 64 kbps). It is approximate and only a spending guard. See "Configuration" above for every variable, default and fixed limit.
 
 - The default is **1000 GB/month** (the Realtime free tier). Set `SFU_MONTHLY_LIMIT_GB` to change it, or `0` to disable the cap:
 
