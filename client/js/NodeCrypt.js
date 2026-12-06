@@ -1,4 +1,4 @@
-﻿// NodeCrypt core cryptographic client for secure chat
+// NodeCrypt core cryptographic client for secure chat
 // NodeCrypt 安全聊天的核心加密客户端
 
 import {
@@ -15,6 +15,10 @@ import {
 	Buffer
 } from 'buffer';
 window.Buffer = Buffer;
+
+// 单条中转帧（含所有接收者的密文）的上限，必须与服务端保持一致
+// Max size of one relayed frame (all recipients included); must match the server
+const MAX_RELAY_BYTES = 8 * 1024 * 1024;
 
 // Main NodeCrypt class for secure communication
 // 用于安全通信的 NodeCrypt 主类
@@ -517,7 +521,13 @@ class NodeCrypt {
 						a: 'w',
 						p: payloads,
 					}, this.serverShared);
-					if (!this.isOpen() || payload.length === 0 || payload.length > (8 * 1024 * 1024)) {
+					if (!this.isOpen() || payload.length === 0) {
+						return (false)
+					}
+					if (payload.length > MAX_RELAY_BYTES) {
+						// 调用方必须据此提示用户：静默丢弃会让消息看起来“已发送”
+						// Callers must surface this: dropping silently looks like "sent"
+						this.logEvent('sendChannelMessage', 'payload too large: ' + payload.length, 'error');
 						return (false)
 					}
 					this.connection.send(payload)
@@ -550,6 +560,10 @@ class NodeCrypt {
 				c: clientId
 			}, this.serverShared);
 			if (!message) return false;
+			if (message.length > MAX_RELAY_BYTES) {
+				this.logEvent('sendDirectMessage', 'payload too large: ' + message.length, 'error');
+				return false;
+			}
 			return this.sendMessage(message);
 		} catch (error) {
 			this.logEvent('sendDirectMessage', error, 'error');

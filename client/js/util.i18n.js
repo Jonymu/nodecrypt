@@ -187,6 +187,7 @@ const LANGUAGES = {
 			'system.private_message_failed': 'Cannot send private message to',
 			'system.private_file_failed': 'Cannot send private file to',
 			'system.user_not_connected': 'User might not be fully connected.',
+			'system.send_failed': 'Send failed: the content is too large or the connection is gone.',
 
 			// Voice / video calls (WebRTC)
 			// 语音 / 视频通话（WebRTC）
@@ -511,6 +512,7 @@ const LANGUAGES = {
 			'system.private_message_failed': '无法发送私信给',
 			'system.private_file_failed': '无法发送私密文件给',
 			'system.user_not_connected': '用户可能未完全连接。',
+			'system.send_failed': '发送失败：内容太大或连接已断开。',
 
 			// 语音 / 视频通话（WebRTC）
 			'call.audio_call': '语音通话',
