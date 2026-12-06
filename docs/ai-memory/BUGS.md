@@ -18,7 +18,7 @@
 ### B3 · SFU 接口无鉴权（部分缓解）
 
 - 位置：`worker/sfu.js:handleSfu`、`worker/index.js:handleSfuQuota`。
-- 现状：会话创建已按 IP 限流 10 次/分钟（DO storage）；`publish`/`subscribe` 仍无鉴权，知道 sessionId 即可操作。
+- 现状：会话创建已按 IP 限流 10 次/分钟；有月度流量估算预算（超限新会话/订阅 503）。`publish`/`subscribe` 仍无鉴权，知道 sessionId 即可操作。
 - 方案：把 session 与房间成员/短期签名绑定；本次未做。
 
 ### B4 · `onClientLeft` 是死代码

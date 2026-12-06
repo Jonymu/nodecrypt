@@ -9,6 +9,7 @@
 | 1 | 定位收敛：README/记忆统一为“信任部署者”，归档零知识路线 | DONE | 见 PROJECT 关键决策 |
 | 2 | `/api/sfu/session` 限流 | DONE（2026-12-06） | 10 次/分钟/IP，计数在 DO storage |
 | 2b | SFU publish/subscribe 与成员绑定 | TODO | 知道 sessionId 即可操作；彻底修需会话与房间成员关联 |
+| 2c | SFU 月度流量预算（估算） | DONE（2026-12-06） | `SFU_MONTHLY_LIMIT_GB` 默认 1000 GB，0=不限；超限新会话/订阅 503；`GET /api/sfu/usage` |
 | 3 | 修掉 `onClientLeft` 死代码 | DONE（2026-12-06） | 删除未使用的回调注册 |
 | 4 | `/api/unfurl` 限流 | DONE（2026-12-06） | 30 次/分钟/IP，单 isolate；DNS rebinding 仍未解决 |
 | 5 | 单 DO 分片 | TODO | 规模需要时再动 |

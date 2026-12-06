@@ -223,6 +223,20 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 The browser only talks to this project's `/api/sfu/*`; the Worker (`worker/sfu.js`) forwards those calls to `rtc.live.cloudflare.com` with the App Secret. Media itself does not touch the Worker — it flows between the browser and the Cloudflare edge.
 
+#### Usage budget
+
+SFU media bypasses the Worker, so usage is estimated from subscribed track-seconds (video 1.2 Mbps, audio 64 kbps). It is approximate and only a spending guard.
+
+- The default is **1000 GB/month** (the Realtime free tier). Set `SFU_MONTHLY_LIMIT_GB` to change it, or `0` to disable the cap:
+
+```bash
+wrangler secret put SFU_MONTHLY_LIMIT_GB   # e.g. 100
+```
+
+- When exceeded, new SFU sessions and subscriptions return 503 and the client falls back to mesh; ongoing calls continue.
+- Inspect the estimate: `GET /api/sfu/usage` (`month` / `usedBytes` / `limitBytes` / `liveTracks`).
+- The estimate is approximate: tracks that never close are billed for at most 4 hours; each subscriber is counted separately, matching Cloudflare egress billing.
+
 #### Automatic fallback
 
 The call falls back to mesh without dropping (only the upload grows) when the secrets are missing (`/api/sfu/*` returns 501), Cloudflare errors out or the network fails, a remote video still has no picture after 5 seconds, or the page is not a secure context.

@@ -223,6 +223,20 @@ wrangler secret put CF_REALTIME_APP_SECRET
 
 浏览器只访问本项目的 `/api/sfu/*`，Worker（`worker/sfu.js`）再带 App Secret 转发到 `rtc.live.cloudflare.com`。媒体本身不经过 Worker，只走浏览器 ↔ Cloudflare 边缘。
 
+#### 流量上限与统计
+
+SFU 媒体不经过 Worker，无法逐字节计量；这里按“被订阅轨道的时长 × 码率”估算（视频 1.2 Mbps、音频 64 kbps），与 Cloudflare 账单会有偏差，只用于兜底。
+
+- 默认每月 **1000 GB**（Realtime 免费额度）；用 `SFU_MONTHLY_LIMIT_GB` 调整，设为 `0` 表示不限制：
+
+```bash
+wrangler secret put SFU_MONTHLY_LIMIT_GB   # 例如 100
+```
+
+- 超过预算后：新的 SFU 会话与订阅请求返回 503，前端自动回退 mesh，已有通话不中断。
+- 查看当前估算：`GET /api/sfu/usage`（返回 `month` / `usedBytes` / `limitBytes` / `liveTracks`）。
+- 计量是近似值：崩溃未关闭的轨道最多按 4 小时计；每个订阅者分别计（与 Cloudflare egress 计费一致）。
+
 #### 自动回退
 
 没配置 secret（返回 501）、Cloudflare 报错或网络不通、某个远端画面 5 秒仍无画面、当前不是 HTTPS 时，都会自动退回 mesh，通话不中断（只是上行变大），并在聊天里提示一次。

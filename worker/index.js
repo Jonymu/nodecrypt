@@ -1,6 +1,7 @@
 import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, isObject, getTime } from './utils.js';
 import { handleSfu } from './sfu.js';
 import { handleUnfurl } from './unfurl.js';
+import { trackKind, monthlyLimitBytes, monthOf, bytesForMs, liveBytes, settleExpired } from './sfu-budget.mjs';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -13,6 +14,90 @@ function jsonResponse(data, status = 200) {
       'cache-control': 'no-store'
     }
   });
+}
+
+// SFU 控制面：会话创建/订阅前先问 DO 预算，订阅/关闭后记录轨道时长
+// SFU control plane: ask the DO for budget, then account subscribed track-seconds
+async function sfuDo(env, path, init) {
+  const id = env.CHAT_ROOM.idFromName('chat-room');
+  return env.CHAT_ROOM.get(id).fetch('https://nodecrypt.internal' + path, init);
+}
+
+async function handleSfuRequest(request, env, url) {
+  const limit = monthlyLimitBytes(env.SFU_MONTHLY_LIMIT_GB);
+  const limitHeader = limit == null ? '' : String(limit);
+  const baseHeaders = { 'x-limit-bytes': limitHeader };
+
+  if (url.pathname === '/api/sfu/usage' && request.method === 'GET') {
+    return sfuDo(env, '/internal/sfu-usage', { headers: baseHeaders });
+  }
+
+  if (url.pathname === '/api/sfu/session' && request.method === 'POST') {
+    const denied = await sfuDo(env, '/internal/sfu-gate?mode=session', {
+      method: 'POST',
+      headers: {
+        ...baseHeaders,
+        'x-client-ip': request.headers.get('CF-Connecting-IP') || 'unknown'
+      }
+    });
+    if (!denied.ok) return denied;
+    return handleSfu(request, env, url);
+  }
+
+  const isSubscribe = /^\/api\/sfu\/session\/[^/]+\/subscribe$/.test(url.pathname);
+  if (isSubscribe && request.method === 'POST') {
+    const denied = await sfuDo(env, '/internal/sfu-gate?mode=budget', {
+      method: 'POST',
+      headers: baseHeaders
+    });
+    if (!denied.ok) return denied;
+
+    const response = await handleSfu(request, env, url);
+    if (response.ok) {
+      let data = null;
+      try {
+        data = await response.clone().json();
+      } catch (error) {
+        data = null;
+      }
+      const tracks = ((data && data.results) || [])
+        .filter((track) => track && track.mid)
+        .map((track) => ({ mid: String(track.mid), kind: trackKind(track.trackName) }));
+      if (tracks.length > 0) {
+        await sfuDo(env, '/internal/sfu-usage', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'add', tracks })
+        }).catch(() => null);
+      }
+    }
+    return response;
+  }
+
+  const isClose = /^\/api\/sfu\/session\/[^/]+\/close$/.test(url.pathname);
+  if (isClose && request.method === 'POST') {
+    // 必须在 handleSfu 消费 body 之前克隆
+    let body = null;
+    try {
+      body = await request.clone().json();
+    } catch (error) {
+      body = null;
+    }
+    const response = await handleSfu(request, env, url);
+    if (response.ok) {
+      const mids = body && Array.isArray(body.mids) ? body.mids.filter(Boolean).map(String) : [];
+      if (mids.length > 0) {
+        await sfuDo(env, '/internal/sfu-usage', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'close', mids })
+        }).catch(() => null);
+      }
+    }
+    return response;
+  }
+
+  return handleSfu(request, env, url);
 }
 
 export default {
@@ -40,16 +125,7 @@ export default {
 
     // SFU 代理：只转发 SFU 控制面（SDP/会话），媒体不经过 Worker
     if (url.pathname.startsWith('/api/sfu/')) {
-      // 会话创建是最贵的调用：按 IP 限流（10 次/分钟），其余路径直接转发
-      if (url.pathname === '/api/sfu/session' && request.method === 'POST') {
-        const id = env.CHAT_ROOM.idFromName('chat-room');
-        const quota = await env.CHAT_ROOM.get(id).fetch('https://nodecrypt.internal/internal/sfu-quota', {
-          method: 'POST',
-          headers: { 'x-client-ip': request.headers.get('CF-Connecting-IP') || 'unknown' }
-        });
-        if (!quota.ok) return quota;
-      }
-      return handleSfu(request, env, url);
+      return handleSfuRequest(request, env, url);
     }
 
     // 处理API请求
@@ -70,6 +146,9 @@ export class ChatRoom {  constructor(state, env) {
     // Use objects like original server.js instead of Maps
     this.clients = {};
     this.channels = {};
+    this.sfuReady = null;
+    this.sfuUsage = null;
+    this.sfuLive = null;
     
     this.config = {
       seenTimeout: 60000,
@@ -262,9 +341,43 @@ export class ChatRoom {  constructor(state, env) {
     return jsonResponse({ error: 'method not allowed' }, 405);
   }
 
-  // SFU 会话创建限流：5 次 / 分钟 / IP，计数存在 DO storage
-  // SFU session quota: 5 per minute per IP, counters in DO storage
-  async handleSfuQuota(request) {
+  async loadSfuState() {
+    if (!this.sfuReady) {
+      this.sfuReady = (async () => {
+        const usage = await this.state.storage.get('sfuUsage');
+        const live = await this.state.storage.get('sfuLive');
+        this.sfuUsage = isObject(usage) ? usage : { month: monthOf(Date.now()), bytes: 0 };
+        this.sfuLive = isObject(live) ? live : {};
+      })();
+    }
+    await this.sfuReady;
+  }
+
+  async persistSfuState() {
+    await Promise.all([
+      this.state.storage.put('sfuUsage', this.sfuUsage),
+      this.state.storage.put('sfuLive', this.sfuLive)
+    ]);
+  }
+
+  // 结算过期轨道并返回当前月的已用估算字节
+  // Settle expired tracks and return the current month's estimated usage
+  async sfuSnapshot(now) {
+    await this.loadSfuState();
+    const settled = settleExpired(this.sfuUsage, this.sfuLive, now);
+    this.sfuUsage = settled.usage;
+    this.sfuLive = settled.live;
+    const usedBytes = this.sfuUsage.bytes + liveBytes(this.sfuLive, now);
+    if (settled.changed) await this.persistSfuState();
+    return {
+      month: this.sfuUsage.month,
+      usedBytes,
+      liveTracks: Object.keys(this.sfuLive).length
+    };
+  }
+
+  // 会话创建限流：10 次 / 分钟 / IP
+  async consumeSfuIpQuota(request) {
     const ip = request.headers.get('x-client-ip') || 'unknown';
     const now = Date.now();
     const WINDOW_MS = 60 * 1000;
@@ -276,7 +389,6 @@ export class ChatRoom {  constructor(state, env) {
     for (const key of Object.keys(quota)) {
       if (now - (quota[key].start || 0) > WINDOW_MS * 2) delete quota[key];
     }
-    // 防止 IP 轮换把 storage 撑爆：超过 500 条时丢掉最老的一半
     const keys = Object.keys(quota);
     if (keys.length > 500) {
       keys.sort((a, b) => (quota[a].start || 0) - (quota[b].start || 0));
@@ -287,13 +399,88 @@ export class ChatRoom {  constructor(state, env) {
     if (!entry || now - entry.start >= WINDOW_MS) {
       quota[ip] = { start: now, count: 1 };
     } else if (entry.count >= LIMIT) {
+      await this.state.storage.put('sfuQuota', quota);
       return jsonResponse({ error: 'too many SFU sessions, try again later' }, 429);
     } else {
       entry.count += 1;
     }
 
     await this.state.storage.put('sfuQuota', quota);
-    return jsonResponse({ ok: true });
+    return null;
+  }
+
+  async handleSfuGate(request) {
+    const url = new URL(request.url);
+    if (url.searchParams.get('mode') === 'session') {
+      const denied = await this.consumeSfuIpQuota(request);
+      if (denied) return denied;
+    }
+
+    const limitBytes = Number(request.headers.get('x-limit-bytes')) || 0;
+    const snapshot = await this.sfuSnapshot(Date.now());
+    if (limitBytes > 0 && snapshot.usedBytes >= limitBytes) {
+      return jsonResponse({
+        error: 'sfu monthly budget exhausted',
+        ...snapshot,
+        limitBytes
+      }, 503);
+    }
+    return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
+  }
+
+  async handleSfuUsage(request) {
+    const now = Date.now();
+    const limitBytes = Number(request.headers.get('x-limit-bytes')) || 0;
+
+    if (request.method === 'GET') {
+      const snapshot = await this.sfuSnapshot(now);
+      return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (error) {
+      body = null;
+    }
+    if (!isObject(body)) return jsonResponse({ error: 'bad body' }, 400);
+
+    await this.loadSfuState();
+    const settled = settleExpired(this.sfuUsage, this.sfuLive, now);
+    this.sfuUsage = settled.usage;
+    this.sfuLive = settled.live;
+
+    if (body.action === 'add' && Array.isArray(body.tracks)) {
+      for (const track of body.tracks) {
+        if (!track || !track.mid) continue;
+        this.sfuLive[String(track.mid)] = {
+          kind: track.kind === 'video' ? 'video' : 'audio',
+          startedAt: now
+        };
+      }
+      const mids = Object.keys(this.sfuLive);
+      if (mids.length > 2000) {
+        mids.sort((a, b) => (this.sfuLive[a].startedAt || 0) - (this.sfuLive[b].startedAt || 0));
+        mids.slice(0, mids.length - 2000).forEach((mid) => {
+          const track = this.sfuLive[mid];
+          this.sfuUsage.bytes += bytesForMs(track.kind, now - track.startedAt);
+          delete this.sfuLive[mid];
+        });
+      }
+    } else if (body.action === 'close' && Array.isArray(body.mids)) {
+      for (const mid of body.mids) {
+        const track = this.sfuLive[String(mid)];
+        if (!track) continue;
+        this.sfuUsage.bytes += bytesForMs(track.kind, now - track.startedAt);
+        delete this.sfuLive[String(mid)];
+      }
+    } else {
+      return jsonResponse({ error: 'bad action' }, 400);
+    }
+
+    await this.persistSfuState();
+    const snapshot = await this.sfuSnapshot(now);
+    return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
   }
 
   async fetch(request) {
@@ -301,9 +488,12 @@ export class ChatRoom {  constructor(state, env) {
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
       const url = new URL(request.url);
-      // Worker 内部调用：SFU 会话创建限流（外部无法直接访问这个路径）
-      if (url.pathname === '/internal/sfu-quota') {
-        return this.handleSfuQuota(request);
+      // Worker 内部调用（外部无法直接访问这些路径）：预算门禁与用量记账
+      if (url.pathname === '/internal/sfu-gate') {
+        return this.handleSfuGate(request);
+      }
+      if (url.pathname === '/internal/sfu-usage') {
+        return this.handleSfuUsage(request);
       }
       // 非 WebSocket 请求：公开房间目录的 HTTP 接口
       return this.handleApi(request);
