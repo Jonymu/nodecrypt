@@ -1,10 +1,19 @@
 // 账号版文件存储 / Account-mode file storage
 //
-// 参考 K-Vault 的后端思路：Worker 接收 multipart，写入 Cloudflare 存储，D1 只存
-// 元数据。优先用 R2（binding FILES），没有 R2 时退回 KV（binding FILES_KV，单文件
-// 上限 20MB）。下载要求登录，文件 id 是不可猜的 UUID。
+// 文件本体优先交给 Telegram（参考 K-Vault：机器人 sendDocument / getFile），D1 只
+// 存元数据；未配置 Telegram 时退回 R2（binding FILES），再退回 KV（binding
+// FILES_KV）。下载要求登录，文件 id 是不可猜的 UUID。
+//
+// Telegram 配置见 worker/telegram.js 顶部注释。
 
-const MAX_BYTES = 20 * 1024 * 1024;
+import {
+	telegramConfigured,
+	telegramFetchFile,
+	telegramMaxBytes,
+	telegramUpload
+} from './telegram.js';
+
+const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 20;
 const uploadHits = new Map();
@@ -17,9 +26,19 @@ function json(data, status = 200) {
 }
 
 function storageOf(env) {
+	if (telegramConfigured(env)) return 'telegram';
 	if (env.FILES && typeof env.FILES.put === 'function') return 'r2';
 	if (env.FILES_KV && typeof env.FILES_KV.put === 'function') return 'kv';
 	return null;
+}
+
+function maxBytesOf(env, storage) {
+	if (storage === 'telegram') return telegramMaxBytes(env);
+	return DEFAULT_MAX_BYTES;
+}
+
+function formatMb(bytes) {
+	return Math.round(bytes / (1024 * 1024)) + 'MB';
 }
 
 function allowUpload(ip) {
@@ -42,6 +61,7 @@ function safeName(name) {
 async function upload(request, env, user) {
 	const storage = storageOf(env);
 	if (!storage) return json({ error: 'file storage is not configured' }, 503);
+	const maxBytes = maxBytesOf(env, storage);
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 	if (!allowUpload(ip)) return json({ error: 'too many uploads, try again later' }, 429);
 
@@ -53,41 +73,76 @@ async function upload(request, env, user) {
 	}
 	const file = form.get('file');
 	if (!file || typeof file === 'string') return json({ error: 'missing file' }, 400);
-	if (file.size <= 0 || file.size > MAX_BYTES) return json({ error: 'file must be 1 byte - 20MB' }, 413);
+	if (file.size <= 0 || file.size > maxBytes) {
+		return json({ error: 'file must be 1 byte - ' + formatMb(maxBytes) }, 413);
+	}
 
 	const id = crypto.randomUUID();
-	const key = 'files/' + id;
-	const buffer = await file.arrayBuffer();
+	const name = safeName(file.name);
+	let storageKey = '';
 	try {
-		if (storage === 'r2') {
-			await env.FILES.put(key, buffer, {
+		if (storage === 'telegram') {
+			const uploaded = await telegramUpload(env, file);
+			storageKey = uploaded.fileId;
+		} else if (storage === 'r2') {
+			storageKey = 'files/' + id;
+			await env.FILES.put(storageKey, await file.arrayBuffer(), {
 				httpMetadata: { contentType: file.type || 'application/octet-stream' }
 			});
 		} else {
-			await env.FILES_KV.put(key, buffer, {
-				metadata: { name: safeName(file.name), mime: file.type || '' }
+			storageKey = 'files/' + id;
+			await env.FILES_KV.put(storageKey, await file.arrayBuffer(), {
+				metadata: { name, mime: file.type || '' }
 			});
 		}
 	} catch (error) {
 		console.error('[files] store failed', error && (error.message || error));
-		return json({ error: 'failed to store file' }, 500);
+		return json({ error: storage === 'telegram' ? 'failed to store file on telegram' : 'failed to store file' }, 500);
 	}
 
 	await env.DB.prepare(
 		'INSERT INTO files (id, owner_id, name, size, mime, storage, storage_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-	).bind(id, user.id, safeName(file.name), file.size, file.type || '', storage, key, Date.now()).run();
+	).bind(id, user.id, name, file.size, file.type || '', storage, storageKey, Date.now()).run();
 
 	return json({
-		file: { id, name: safeName(file.name), size: file.size, mime: file.type || '' },
+		file: { id, name, size: file.size, mime: file.type || '' },
 		url: '/api/files/' + id
 	}, 201);
 }
 
-async function download(env, id) {
+function disposition(mime, name) {
+	const inline = /^(image|video|audio)\//i.test(mime) || mime === 'application/pdf';
+	return (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(name);
+}
+
+async function download(request, env, id) {
 	const row = await env.DB.prepare(
 		'SELECT id, name, size, mime, storage, storage_key FROM files WHERE id = ?'
 	).bind(id).first();
 	if (!row) return json({ error: 'not found' }, 404);
+
+	const mime = row.mime || 'application/octet-stream';
+
+	if (row.storage === 'telegram') {
+		const upstream = await telegramFetchFile(env, row.storage_key, {
+			range: request.headers.get('range'),
+			method: request.method
+		});
+		if (!upstream) return json({ error: 'file is no longer available on telegram' }, 404);
+		const headers = new Headers();
+		headers.set('content-type', mime);
+		headers.set('content-disposition', disposition(mime, row.name));
+		headers.set('cache-control', 'private, max-age=3600');
+		headers.set('x-content-type-options', 'nosniff');
+		const length = upstream.headers.get('content-length');
+		const range = upstream.headers.get('content-range');
+		if (length) headers.set('content-length', length);
+		else headers.set('content-length', String(row.size));
+		if (upstream.headers.get('accept-ranges')) headers.set('accept-ranges', upstream.headers.get('accept-ranges'));
+		else headers.set('accept-ranges', 'bytes');
+		if (range) headers.set('content-range', range);
+		return new Response(upstream.body, { status: upstream.status, headers });
+	}
 
 	let body = null;
 	if (row.storage === 'r2' && env.FILES) {
@@ -102,12 +157,10 @@ async function download(env, id) {
 		return json({ error: 'file storage is not configured' }, 503);
 	}
 
-	const mime = row.mime || 'application/octet-stream';
-	const inline = /^(image|video|audio)\//i.test(mime) || mime === 'application/pdf';
 	const headers = {
 		'content-type': mime,
 		'content-length': String(row.size),
-		'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+		'content-disposition': disposition(mime, row.name),
 		'cache-control': 'private, max-age=3600',
 		'x-content-type-options': 'nosniff'
 	};
@@ -117,12 +170,17 @@ async function download(env, id) {
 export async function handleFiles(request, env, url, user) {
 	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
 
+	if (url.pathname === '/api/files/config' && request.method === 'GET') {
+		const storage = storageOf(env);
+		return json({ storage: storage || 'none', maxBytes: storage ? maxBytesOf(env, storage) : 0 });
+	}
+
 	if (url.pathname === '/api/files' && request.method === 'POST') {
 		return upload(request, env, user);
 	}
 	const match = /^\/api\/files\/([0-9a-f-]{36})$/i.exec(url.pathname);
-	if (match && request.method === 'GET') {
-		return download(env, match[1]);
+	if (match && (request.method === 'GET' || request.method === 'HEAD')) {
+		return download(request, env, match[1]);
 	}
 	return json({ error: 'not found' }, 404);
 }

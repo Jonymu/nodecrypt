@@ -20,7 +20,8 @@ const state = {
 	messageTimer: null,
 	polling: false,
 	selected: new Map(),
-	searchTimer: null
+	searchTimer: null,
+	maxFileBytes: 20 * 1024 * 1024
 };
 
 const els = {
@@ -97,6 +98,9 @@ function showApp() {
 	els.meId.textContent = '@' + state.me.handle;
 	initSecret();
 	initChatSocket();
+	api.fileConfig().then((config) => {
+		if (config && config.maxBytes > 0) state.maxFileBytes = config.maxBytes;
+	}).catch(() => {});
 }
 
 function formatTime(ts) {
@@ -377,7 +381,10 @@ async function uploadFiles(files) {
 	if (state.activeSecret) { toast('Secret Chat 暂不支持文件'); return; }
 	if (!state.active) { toast('先选择一个会话'); return; }
 	for (const file of files) {
-		if (file.size > 20 * 1024 * 1024) { toast(file.name + ' 超过 20MB'); continue; }
+		if (file.size > state.maxFileBytes) {
+			toast(file.name + ' 超过 ' + Math.round(state.maxFileBytes / (1024 * 1024)) + 'MB');
+			continue;
+		}
 		try {
 			toast('正在上传 ' + file.name + '…');
 			const data = await api.uploadFile(file);

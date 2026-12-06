@@ -29,7 +29,9 @@ binding = "DB"
 database_name = "nodecrypt"
 database_id = "ec05f813-2536-4fd6-99c3-794146a58d2a"
 
-# 文件存储：优先 R2（FILES），没有 R2 时用 KV（FILES_KV，单文件 20MB）
+# 文件存储：优先 Telegram（见 worker/telegram.js，用 wrangler secret 配置
+# TG_BOT_TOKEN / TG_CHAT_ID），未配置时退回 R2（FILES），再退回 KV（FILES_KV）。
+# 可选变量：TG_API_BASE（自建 local Bot API）、TG_MAX_MB（配合自建 API 放宽上限）。
 [[kv_namespaces]]
 binding = "FILES_KV"
 id = "0254af7259de4d5e9276603ca5af9904"

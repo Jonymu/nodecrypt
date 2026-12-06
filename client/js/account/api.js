@@ -78,6 +78,10 @@ export function sendMessage(chatId, body, kind = 'text') {
 	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body, kind });
 }
 
+export function fileConfig() {
+	return request('/api/files/config');
+}
+
 export async function uploadFile(file) {
 	const form = new FormData();
 	form.append('file', file, file.name || 'file');

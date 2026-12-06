@@ -14,10 +14,11 @@
 | A6 | 删除旧房间前端与 `/room` | DONE |
 | A7 | 旧后端房间接口/DO 逻辑清理（rooms/sfu/kvault/history） | TODO |
 | A8 | 普通消息接 DO 实时推送（替代 3 秒轮询） | DONE（`/api/chat/ws` + DO push，15s 轮询兜底） |
-| A9 | 文件/图片存储（KV，R2 优先；D1 元数据） | DONE（20MB/文件，已 E2E 验证） |
+| A9 | 文件/图片存储（Telegram 优先，R2/KV 兜底；D1 元数据） | DONE（KV 路径已 E2E；Telegram 路径待真实 bot 验证） |
 | A10 | 语音/视频通话（P2P/SFU） | TODO |
 | A11 | 账号安全：改密码、会话管理、登录限流细化 | TODO |
 | A12 | 已读回执、未读、好友/联系人（可选） | TODO |
+| A13 | Telegram 文件存储真实 bot E2E（上传/下载/Range/20MB 边界） | TODO |
 
 ## 已知限制（不排期）
 
