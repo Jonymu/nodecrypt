@@ -28,7 +28,7 @@ function allowRequest(ip) {
 	bucket.count += 1;
 	return true;
 }
-const USER_AGENT = 'Mozilla/5.0 (compatible; NodeCryptLinkPreview/1.0; +https://github.com/Jonymu/nodecrypt)';
+const USER_AGENT = 'Mozilla/5.0 (compatible; SkylarkLinkPreview/1.0; +https://github.com/Jonymu/skylark-chat)';
 
 // 明显的内网/本机地址直接拒绝，避免被当成内网探测工具
 // Refuse obvious loopback/private targets so this can't be used to probe a LAN

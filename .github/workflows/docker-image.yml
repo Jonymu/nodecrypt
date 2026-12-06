@@ -26,5 +26,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/jonymu/nodecrypt:latest
-            ghcr.io/jonymu/nodecrypt:${{ github.sha }}
+            ghcr.io/jonymu/skylark-chat:latest
+            ghcr.io/jonymu/skylark-chat:${{ github.sha }}

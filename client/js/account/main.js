@@ -1,12 +1,17 @@
-// 账号模式前端 / Account-mode client
+// Skylark 账号模式前端 / Account-mode client
 //
-// 单页：登录 -> 会话列表 -> 消息；轮询同步（实时推送后续接入 DO）。
+// 登录 -> 会话列表 -> 消息；好友/群聊/通话/链接预览。实时推送走 DO，断线时
+// 15 秒 HTTP 轮询兜底。
 
 import * as api from './api.js';
-import { initSecret, closeSecret, getSecretSessions, startSecret, sendSecretMessage } from './secret.js';
+import {
+	initSecret, closeSecret, getSecretSessions, startSecret, sendSecretMessage, sendSecretSignal
+} from './secret.js';
 import { initChatSocket, closeChatSocket } from './chatSocket.js';
+import { initCall, startCall } from './call.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const state = {
 	me: null,
@@ -20,8 +25,12 @@ const state = {
 	messageTimer: null,
 	polling: false,
 	selected: new Map(),
-	searchTimer: null,
-	maxFileBytes: 20 * 1024 * 1024
+	friends: [],
+	requests: { incoming: [], outgoing: [] },
+	maxFileBytes: 20 * 1024 * 1024,
+	canCall: false,
+	chatFilter: '',
+	seq: { direct: 0, friend: 0, group: 0, secret: 0 }
 };
 
 const els = {
@@ -36,11 +45,16 @@ const els = {
 	display: $('#auth-display'),
 	displayField: $('#display-field'),
 	password: $('#auth-password'),
+	meAvatar: $('#me-avatar'),
 	meName: $('#me-name'),
 	meId: $('#me-id'),
+	chatFilter: $('#chat-filter'),
 	chatList: $('#chat-list'),
+	chatAvatar: $('#chat-avatar'),
 	chatTitle: $('#chat-title'),
 	chatSub: $('#chat-sub'),
+	callAudio: $('#call-audio'),
+	callVideo: $('#call-video'),
 	messages: $('#messages'),
 	composer: $('#composer'),
 	input: $('#message-input'),
@@ -49,15 +63,30 @@ const els = {
 	modalError: $('#modal-error'),
 	userSearch: $('#user-search'),
 	userResults: $('#user-results'),
+	friendSearch: $('#friend-search'),
+	friendResults: $('#friend-results'),
+	friendList: $('#friend-list'),
+	friendRequests: $('#friend-requests'),
+	requestCount: $('#request-count'),
 	groupTitle: $('#group-title'),
 	groupSearch: $('#group-search'),
 	groupResults: $('#group-results'),
 	groupSelected: $('#group-selected'),
 	createGroup: $('#create-group'),
+	groupId: $('#group-id'),
+	joinGroup: $('#join-group'),
 	attachFile: $('#attach-file'),
 	fileInput: $('#file-input'),
 	secretSearch: $('#secret-search'),
-	secretResults: $('#secret-results')
+	secretResults: $('#secret-results'),
+	settingsModal: $('#settings-modal'),
+	settingsAvatar: $('#settings-avatar'),
+	settingsName: $('#settings-name'),
+	settingsId: $('#settings-id'),
+	settingsSave: $('#settings-save'),
+	settingsError: $('#settings-error'),
+	avatarPicker: $('#avatar-picker'),
+	avatarInput: $('#avatar-input')
 };
 
 function setAuthError(message) {
@@ -78,11 +107,37 @@ function toast(message) {
 	toastTimer = setTimeout(() => el.remove(), 3500);
 }
 
+function friendlyError(error) {
+	const code = error && error.message;
+	if (code === 'friend_required') return '加好友后才能发文件和通话；非好友每天只能发一条文字';
+	if (code === 'daily_limit') return '你们还不是好友，每天只能发一条消息，先加好友吧';
+	if (code === 'unauthorized') return '登录已过期，请重新登录';
+	return code || '操作失败';
+}
+
+function initial(name) {
+	const text = String(name || '?').trim();
+	return text ? text.slice(0, 1).toUpperCase() : '?';
+}
+
+function paintAvatar(el, avatarId, name) {
+	if (!el) return;
+	el.textContent = '';
+	if (avatarId) {
+		const img = document.createElement('img');
+		img.src = '/api/files/' + encodeURIComponent(avatarId);
+		img.alt = '';
+		el.appendChild(img);
+	} else {
+		el.textContent = initial(name);
+	}
+}
+
 function showAuth(mode) {
 	state.authMode = mode;
 	els.appView.classList.add('hidden');
 	els.authView.classList.remove('hidden');
-	els.authSub.textContent = mode === 'login' ? '用 ID 和密码登录' : '创建账号：ID 唯一，名称随意';
+	els.authSub.textContent = mode === 'login' ? '登录你的云雀账号' : '创建账号：ID 唯一，名称随意';
 	els.authSubmit.textContent = mode === 'login' ? '登录' : '注册';
 	els.authSwitch.textContent = mode === 'login' ? '没有账号？注册' : '已有账号？登录';
 	els.password.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
@@ -96,11 +151,19 @@ function showApp() {
 	els.appView.classList.remove('hidden');
 	els.meName.textContent = state.me.display_name || state.me.handle;
 	els.meId.textContent = '@' + state.me.handle;
+	paintAvatar(els.meAvatar, state.me.avatar, state.me.display_name || state.me.handle);
 	initSecret();
 	initChatSocket();
+	initCall({
+		sendSignal: sendSecretSignal,
+		getPeer: (id) => state.friends.find((friend) => friend.id === id) || null,
+		toast
+	});
 	api.fileConfig().then((config) => {
 		if (config && config.maxBytes > 0) state.maxFileBytes = config.maxBytes;
 	}).catch(() => {});
+	loadFriends();
+	loadRequests();
 }
 
 function formatTime(ts) {
@@ -109,18 +172,43 @@ function formatTime(ts) {
 	return date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
 }
 
+function chatAvatarData(chat) {
+	if (!chat) return { avatar: '', name: '' };
+	if (chat.type === 'group') return { avatar: '', name: chat.title || '#' };
+	const peer = chat.peer || {};
+	return { avatar: peer.avatar || '', name: peer.display_name || peer.handle || chat.title };
+}
+
+function chatSubtitle(chat) {
+	if (!chat) return '';
+	if (chat.type === 'group') return '群聊 · ' + (chat.members ? chat.members.length + ' 人 · ' : '') + 'ID ' + chat.id;
+	if (chat.friend) return '好友 · @' + ((chat.peer && chat.peer.handle) || '');
+	return '非好友 · 每天 1 条消息';
+}
+
 function renderChatList() {
 	els.chatList.innerHTML = '';
+	const filter = state.chatFilter.trim().toLowerCase();
 	const secrets = getSecretSessions();
+	const secretItems = [];
 	for (const session of secrets) {
+		if (filter && !session.peerName.toLowerCase().includes(filter)) continue;
+		const peer = state.friends.find((friend) => friend.id === session.peerId);
 		const item = document.createElement('button');
 		item.type = 'button';
 		item.className = 'chat-item secret-item' + (state.activeSecret && state.activeSecret.peerId === session.peerId ? ' active' : '');
+		const avatar = document.createElement('span');
+		avatar.className = 'avatar';
+		paintAvatar(avatar, peer && peer.avatar, session.peerName);
+		const main = document.createElement('div');
+		main.className = 'chat-item-main';
 		const title = document.createElement('div');
 		title.className = 'chat-item-title';
 		const name = document.createElement('span');
+		name.className = 'name';
 		name.textContent = '🔒 ' + session.peerName;
 		const time = document.createElement('span');
+		time.className = 'time';
 		const last = session.messages.length ? session.messages[session.messages.length - 1] : null;
 		time.textContent = formatTime(last && last.ts);
 		title.appendChild(name);
@@ -128,37 +216,55 @@ function renderChatList() {
 		const preview = document.createElement('div');
 		preview.className = 'chat-item-last';
 		preview.textContent = last ? last.text : (session.status === 'ready' ? '加密会话已建立' : '等待对方上线…');
-		item.appendChild(title);
-		item.appendChild(preview);
+		main.appendChild(title);
+		main.appendChild(preview);
+		item.appendChild(avatar);
+		item.appendChild(main);
 		item.addEventListener('click', () => openSecret(session));
-		els.chatList.appendChild(item);
+		secretItems.push(item);
 	}
-	if (!secrets.length && !state.chats.length) {
-		const empty = document.createElement('div');
-		empty.className = 'empty';
-		empty.textContent = '还没有会话，点右上角 + 新建。';
-		els.chatList.appendChild(empty);
-		return;
-	}
+
+	const chatItems = [];
 	for (const chat of state.chats) {
+		const titleText = chat.type === 'group' ? '# ' + chat.title : chat.title;
+		if (filter && !titleText.toLowerCase().includes(filter)) continue;
 		const item = document.createElement('button');
 		item.type = 'button';
 		item.className = 'chat-item' + (state.active && state.active.id === chat.id ? ' active' : '');
+		const avatarData = chatAvatarData(chat);
+		const avatar = document.createElement('span');
+		avatar.className = 'avatar';
+		paintAvatar(avatar, avatarData.avatar, avatarData.name);
+		const main = document.createElement('div');
+		main.className = 'chat-item-main';
 		const title = document.createElement('div');
 		title.className = 'chat-item-title';
 		const name = document.createElement('span');
-		name.textContent = (chat.type === 'group' ? '# ' : '') + chat.title;
+		name.className = 'name';
+		name.textContent = titleText;
 		const time = document.createElement('span');
+		time.className = 'time';
 		time.textContent = formatTime(chat.lastMessage && chat.lastMessage.createdAt);
 		title.appendChild(name);
 		title.appendChild(time);
 		const last = document.createElement('div');
 		last.className = 'chat-item-last';
 		last.textContent = chat.lastMessage ? chat.lastMessage.body : '暂无消息';
-		item.appendChild(title);
-		item.appendChild(last);
+		main.appendChild(title);
+		main.appendChild(last);
+		item.appendChild(avatar);
+		item.appendChild(main);
 		item.addEventListener('click', () => openChat(chat));
-		els.chatList.appendChild(item);
+		chatItems.push(item);
+	}
+
+	for (const item of secretItems) els.chatList.appendChild(item);
+	for (const item of chatItems) els.chatList.appendChild(item);
+	if (!secretItems.length && !chatItems.length) {
+		const empty = document.createElement('div');
+		empty.className = 'empty';
+		empty.textContent = filter ? '没有匹配的会话' : '还没有会话，点右上角 ＋ 新建或加好友。';
+		els.chatList.appendChild(empty);
 	}
 }
 
@@ -166,10 +272,29 @@ async function loadChats() {
 	try {
 		const data = await api.listChats();
 		state.chats = data.chats || [];
+		if (state.active) {
+			const fresh = state.chats.find((chat) => chat.id === state.active.id);
+			if (fresh) {
+				state.active = Object.assign({}, state.active, fresh);
+				updateChatHeader(state.active);
+			}
+		}
 		renderChatList();
 	} catch (error) {
 		console.warn('[account] load chats failed', error);
 	}
+}
+
+function updateChatHeader(chat) {
+	if (!chat) return;
+	const avatarData = chatAvatarData(chat);
+	paintAvatar(els.chatAvatar, avatarData.avatar, avatarData.name);
+	els.chatTitle.textContent = chat.type === 'group' ? '# ' + chat.title : chat.title;
+	els.chatSub.textContent = chatSubtitle(chat);
+	const direct = chat.type === 'direct' && chat.peer;
+	els.callAudio.classList.toggle('hidden', !direct);
+	els.callVideo.classList.toggle('hidden', !direct);
+	state.canCall = Boolean(direct && chat.friend);
 }
 
 function formatSize(bytes) {
@@ -194,11 +319,13 @@ function fileContent(message) {
 		const img = document.createElement('img');
 		img.src = url;
 		img.alt = data.name || 'image';
+		img.loading = 'lazy';
 		wrap.appendChild(img);
 	} else if (/^video\//i.test(mime)) {
 		const video = document.createElement('video');
 		video.src = url;
 		video.controls = true;
+		video.preload = 'metadata';
 		wrap.appendChild(video);
 	} else if (/^audio\//i.test(mime)) {
 		const audio = document.createElement('audio');
@@ -219,25 +346,80 @@ function fileContent(message) {
 	return wrap;
 }
 
+const URL_RE = /(https?:\/\/[^\s<>"']+)/i;
+
+function maybePreview(body, text) {
+	const match = URL_RE.exec(text || '');
+	if (!match) return;
+	const url = match[1].replace(/[),.;!?]+$/, '');
+	if (!url) return;
+	api.unfurl(url).then((data) => {
+		if (!data || !body.isConnected) return;
+		const card = document.createElement('a');
+		card.className = 'preview-card';
+		card.href = data.url || url;
+		card.target = '_blank';
+		card.rel = 'noopener noreferrer';
+		if (data.image) {
+			const img = document.createElement('img');
+			img.src = data.image;
+			img.alt = '';
+			img.loading = 'lazy';
+			img.addEventListener('error', () => img.remove());
+			card.appendChild(img);
+		}
+		const bodyWrap = document.createElement('div');
+		bodyWrap.className = 'preview-body';
+		const site = document.createElement('div');
+		site.className = 'preview-site';
+		site.textContent = data.site || '';
+		const title = document.createElement('div');
+		title.className = 'preview-title';
+		title.textContent = data.title || url;
+		bodyWrap.appendChild(site);
+		bodyWrap.appendChild(title);
+		if (data.description) {
+			const desc = document.createElement('div');
+			desc.className = 'preview-desc';
+			desc.textContent = data.description;
+			bodyWrap.appendChild(desc);
+		}
+		card.appendChild(bodyWrap);
+		body.appendChild(card);
+	}).catch(() => {});
+}
+
 function messageElement(message) {
 	const mine = message.senderId === state.me.id;
 	const row = document.createElement('div');
 	row.className = 'msg ' + (mine ? 'me' : 'other');
 	if (!mine) {
+		const avatar = document.createElement('span');
+		avatar.className = 'avatar avatar-msg';
+		paintAvatar(avatar, message.senderAvatar, message.senderName || message.senderHandle);
+		row.appendChild(avatar);
+	}
+	const content = document.createElement('div');
+	content.className = 'msg-content';
+	if (!mine && state.active && state.active.type === 'group') {
 		const name = document.createElement('div');
 		name.className = 'msg-name';
-		name.textContent = message.senderName || '';
-		row.appendChild(name);
+		name.textContent = message.senderName || message.senderHandle || '';
+		content.appendChild(name);
 	}
 	const body = document.createElement('div');
 	body.className = 'msg-body';
 	if (message.kind === 'file') body.appendChild(fileContent(message));
-	else body.textContent = message.body;
+	else {
+		body.textContent = message.body;
+		if (message.body) maybePreview(body, message.body);
+	}
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.createdAt);
-	row.appendChild(body);
-	row.appendChild(time);
+	content.appendChild(body);
+	content.appendChild(time);
+	row.appendChild(content);
 	return row;
 }
 
@@ -269,7 +451,6 @@ function stopPolling() {
 
 function startPolling() {
 	stopPolling();
-	// 实时推送为主，HTTP 轮询只做兜底
 	state.chatTimer = setInterval(loadChats, 15000);
 	state.messageTimer = setInterval(pollMessages, 15000);
 }
@@ -279,8 +460,7 @@ async function pollMessages() {
 	state.polling = true;
 	try {
 		const data = await api.messages(state.active.id, { after: state.lastAt, limit: 100 });
-		const list = data.messages || [];
-		for (const message of list) pushMessage(message);
+		for (const message of data.messages || []) pushMessage(message);
 	} catch (error) {
 		console.warn('[account] poll failed', error);
 	} finally {
@@ -291,11 +471,18 @@ async function pollMessages() {
 function secretMessageElement(message, session) {
 	const row = document.createElement('div');
 	row.className = 'msg ' + (message.mine ? 'me' : 'other');
+	const content = document.createElement('div');
+	content.className = 'msg-content';
 	if (!message.mine) {
+		const peer = state.friends.find((friend) => friend.id === session.peerId);
+		const avatar = document.createElement('span');
+		avatar.className = 'avatar avatar-msg';
+		paintAvatar(avatar, peer && peer.avatar, session.peerName);
+		row.appendChild(avatar);
 		const name = document.createElement('div');
 		name.className = 'msg-name';
 		name.textContent = session.peerName;
-		row.appendChild(name);
+		content.appendChild(name);
 	}
 	const body = document.createElement('div');
 	body.className = 'msg-body';
@@ -303,8 +490,9 @@ function secretMessageElement(message, session) {
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.ts);
-	row.appendChild(body);
-	row.appendChild(time);
+	content.appendChild(body);
+	content.appendChild(time);
+	row.appendChild(content);
 	return row;
 }
 
@@ -320,10 +508,14 @@ function openSecret(session) {
 	state.active = null;
 	state.activeSecret = session;
 	stopPolling();
+	const peer = state.friends.find((friend) => friend.id === session.peerId);
+	paintAvatar(els.chatAvatar, peer && peer.avatar, session.peerName);
 	els.chatTitle.textContent = '🔒 ' + session.peerName;
 	els.chatSub.textContent = session.status === 'ready'
 		? 'Secret · 端到端加密 · 指纹 ' + (session.fingerprint || '—')
 		: 'Secret · 等待对方上线…';
+	els.callAudio.classList.add('hidden');
+	els.callVideo.classList.add('hidden');
 	els.composer.classList.remove('hidden');
 	els.attachFile.classList.add('hidden');
 	renderSecretMessages();
@@ -335,8 +527,7 @@ function openSecret(session) {
 async function openChat(chat) {
 	state.activeSecret = null;
 	state.active = chat;
-	els.chatTitle.textContent = (chat.type === 'group' ? '# ' : '') + chat.title;
-	els.chatSub.textContent = chat.type === 'group' ? '群聊' : '1:1';
+	updateChatHeader(chat);
 	els.messages.innerHTML = '';
 	els.composer.classList.remove('hidden');
 	els.attachFile.classList.remove('hidden');
@@ -347,10 +538,7 @@ async function openChat(chat) {
 	try {
 		const detail = await api.chatDetail(chat.id);
 		state.active = detail.chat;
-		els.chatTitle.textContent = (detail.chat.type === 'group' ? '# ' : '') + detail.chat.title;
-		els.chatSub.textContent = detail.chat.type === 'group'
-			? (detail.chat.members || []).length + ' 人'
-			: '1:1';
+		updateChatHeader(detail.chat);
 	} catch (error) {
 		console.warn('[account] chat detail failed', error);
 	}
@@ -358,7 +546,6 @@ async function openChat(chat) {
 	try {
 		const data = await api.messages(chat.id, { limit: 50 });
 		state.messages = data.messages || [];
-		// 空会话用当前时间做轮询起点，避免 after=0 被当成“再拉一次最新”
 		state.lastAt = state.messages.length ? state.messages[state.messages.length - 1].createdAt : Date.now();
 		renderMessages();
 	} catch (error) {
@@ -380,6 +567,10 @@ async function uploadFiles(files) {
 	if (!files || !files.length) return;
 	if (state.activeSecret) { toast('Secret Chat 暂不支持文件'); return; }
 	if (!state.active) { toast('先选择一个会话'); return; }
+	if (state.active.type === 'direct' && state.active.friend === false) {
+		toast('加好友后才能发文件');
+		return;
+	}
 	for (const file of files) {
 		if (file.size > state.maxFileBytes) {
 			toast(file.name + ' 超过 ' + Math.round(state.maxFileBytes / (1024 * 1024)) + 'MB');
@@ -398,7 +589,7 @@ async function uploadFiles(files) {
 			pushMessage(sent.message);
 			loadChats();
 		} catch (error) {
-			toast('上传失败：' + error.message);
+			toast('上传失败：' + friendlyError(error));
 		}
 	}
 }
@@ -426,8 +617,8 @@ async function sendCurrent() {
 		pushMessage(data.message);
 		loadChats();
 	} catch (error) {
-		console.warn('[account] send failed', error);
 		els.input.value = body;
+		toast(friendlyError(error));
 	}
 }
 
@@ -436,13 +627,17 @@ function openModal() {
 	els.modalError.textContent = '';
 	els.userSearch.value = '';
 	els.userResults.innerHTML = '';
+	els.friendSearch.value = '';
+	els.friendResults.innerHTML = '';
 	els.groupTitle.value = '';
 	els.groupSearch.value = '';
 	els.groupResults.innerHTML = '';
+	els.groupId.value = '';
 	els.secretSearch.value = '';
 	els.secretResults.innerHTML = '';
 	state.selected.clear();
 	renderSelected();
+	renderFriendPanels();
 	switchTab('direct');
 	els.userSearch.focus();
 }
@@ -455,67 +650,277 @@ function switchTab(tab) {
 	document.querySelectorAll('.tabs button').forEach((button) => {
 		button.classList.toggle('active', button.dataset.tab === tab);
 	});
-	$('#tab-direct').classList.toggle('hidden', tab !== 'direct');
-	$('#tab-group').classList.toggle('hidden', tab !== 'group');
-	$('#tab-secret').classList.toggle('hidden', tab !== 'secret');
+	for (const name of ['direct', 'friends', 'group', 'secret']) {
+		const panel = document.getElementById('tab-' + name);
+		if (panel) panel.classList.toggle('hidden', name !== tab);
+	}
 }
 
-function resultButton(user, onClick) {
+function resultButton(user, opts = {}) {
 	const button = document.createElement('button');
 	button.type = 'button';
 	button.className = 'result';
-	const name = document.createElement('span');
+	const avatar = document.createElement('span');
+	avatar.className = 'avatar avatar-sm';
+	paintAvatar(avatar, user.avatar, user.display_name || user.handle);
+	const main = document.createElement('div');
+	main.className = 'result-main';
+	const name = document.createElement('div');
+	name.className = 'result-name';
 	name.textContent = user.display_name || user.handle;
 	const id = document.createElement('small');
 	id.textContent = '@' + user.handle;
-	button.appendChild(name);
-	button.appendChild(id);
-	button.addEventListener('click', onClick);
+	main.appendChild(name);
+	main.appendChild(id);
+	button.appendChild(avatar);
+	button.appendChild(main);
+	if (opts.action) {
+		const action = document.createElement('span');
+		action.className = 'mini ' + (opts.actionClass || '');
+		action.textContent = opts.action;
+		button.appendChild(action);
+	}
+	if (opts.onClick) {
+		button.addEventListener('click', (event) => {
+			if (event.target.classList.contains('mini')) return;
+			opts.onClick();
+		});
+	}
+	if (opts.onAction) {
+		const action = button.querySelector('.mini');
+		if (action) {
+			action.addEventListener('click', (event) => {
+				event.stopPropagation();
+				opts.onAction();
+			});
+		}
+	}
 	return button;
 }
 
+async function openDirect(handle) {
+	const data = await api.createDirect(handle);
+	closeModal();
+	await loadChats();
+	await openChat(data.chat);
+}
+
+function dedupeUsers(users) {
+	const seen = new Set();
+	const list = [];
+	for (const user of users || []) {
+		if (seen.has(user.id)) continue;
+		seen.add(user.id);
+		list.push(user);
+	}
+	return list;
+}
+
 async function searchUsers(query, target) {
+	const seq = ++state.seq.direct;
 	target.innerHTML = '';
 	if (!query.trim()) return;
 	try {
 		const data = await api.searchUsers(query.trim());
-		const users = data.users || [];
+		if (seq !== state.seq.direct) return;
+		const users = dedupeUsers(data.users);
 		if (!users.length) {
 			target.innerHTML = '<div class="empty">没有找到用户</div>';
 			return;
 		}
 		for (const user of users) {
-			target.appendChild(resultButton(user, async () => {
-				try {
-					const data = await api.createDirect(user.handle);
-					closeModal();
-					await loadChats();
-					await openChat(data.chat);
-				} catch (error) {
-					els.modalError.textContent = error.message;
+			const action = user.state === 'friend' ? '发消息'
+				: user.state === 'incoming' ? '接受'
+				: user.state === 'outgoing' ? '已申请' : '加好友';
+			const button = resultButton(user, {
+				action,
+				onClick: () => openDirect(user.handle).catch((error) => { els.modalError.textContent = friendlyError(error); }),
+				onAction: () => {
+					if (user.state === 'incoming') return handleAccept(user);
+					if (user.state === 'friend') return openDirect(user.handle).catch((error) => { els.modalError.textContent = friendlyError(error); });
+					if (user.state === 'outgoing') return toast('已发送好友申请，等对方通过');
+					return handleRequest(user);
+				}
+			});
+			target.appendChild(button);
+		}
+	} catch (error) {
+		if (seq !== state.seq.direct) return;
+		target.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+	}
+}
+
+async function handleRequest(user) {
+	try {
+		await api.requestFriend(user.handle);
+		toast('好友申请已发送');
+		await Promise.all([loadRequests(), loadFriends()]);
+		searchUsers(els.userSearch.value, els.userResults);
+		searchFriends(els.friendSearch.value);
+	} catch (error) {
+		toast(friendlyError(error));
+	}
+}
+
+async function handleAccept(user) {
+	try {
+		await api.acceptFriend(user.id);
+		toast('已添加好友');
+		await Promise.all([loadRequests(), loadFriends(), loadChats()]);
+		searchUsers(els.userSearch.value, els.userResults);
+		searchFriends(els.friendSearch.value);
+	} catch (error) {
+		toast(friendlyError(error));
+	}
+}
+
+async function handleRemove(user) {
+	try {
+		await api.removeFriend(user.id);
+		toast('已删除好友');
+		await Promise.all([loadRequests(), loadFriends(), loadChats()]);
+		renderFriendPanels();
+	} catch (error) {
+		toast(friendlyError(error));
+	}
+}
+
+async function loadFriends() {
+	try {
+		const data = await api.listFriends();
+		state.friends = data.friends || [];
+		renderFriendPanels();
+		renderChatList();
+		if (state.active) updateChatHeader(state.active);
+	} catch (error) {
+		console.warn('[account] friends failed', error);
+	}
+}
+
+async function loadRequests() {
+	try {
+		const data = await api.friendRequests();
+		state.requests = {
+			incoming: data.incoming || [],
+			outgoing: data.outgoing || []
+		};
+		renderFriendPanels();
+	} catch (error) {
+		console.warn('[account] requests failed', error);
+	}
+}
+
+function renderFriendPanels() {
+	if (els.friendList) {
+		els.friendList.innerHTML = '';
+		if (!state.friends.length) {
+			els.friendList.innerHTML = '<div class="empty">还没有好友，搜索 ID 添加。</div>';
+		}
+		for (const friend of state.friends) {
+			els.friendList.appendChild(resultButton(friend, {
+				action: '聊天',
+				onClick: () => {
+					openDirect(friend.handle).then(closeModal).catch((error) => { els.modalError.textContent = friendlyError(error); });
+				},
+				onAction: () => {
+					openDirect(friend.handle).then(closeModal).catch((error) => { els.modalError.textContent = friendlyError(error); });
+				}
+			}));
+		}
+	}
+	if (els.friendRequests) {
+		els.friendRequests.innerHTML = '';
+		const incoming = state.requests.incoming || [];
+		if (!incoming.length) {
+			els.friendRequests.innerHTML = '<div class="empty">没有待处理的好友申请。</div>';
+		}
+		for (const person of incoming) {
+			els.friendRequests.appendChild(resultButton(person, {
+				action: '接受',
+				onAction: () => handleAccept(person),
+				onClick: () => handleAccept(person)
+			}));
+		}
+	}
+	const count = (state.requests.incoming || []).length;
+	if (els.requestCount) {
+		els.requestCount.textContent = String(count);
+		els.requestCount.classList.toggle('hidden', count === 0);
+	}
+	const newChat = document.getElementById('new-chat');
+	if (newChat) {
+		let badge = newChat.querySelector('.badge');
+		if (count > 0) {
+			if (!badge) {
+				badge = document.createElement('span');
+				badge.className = 'badge';
+				newChat.appendChild(badge);
+			}
+			badge.textContent = String(count);
+		} else if (badge) {
+			badge.remove();
+		}
+	}
+}
+
+async function searchFriends(query) {
+	const seq = ++state.seq.friend;
+	els.friendResults.innerHTML = '';
+	if (!query.trim()) return;
+	try {
+		const data = await api.searchUsers(query.trim());
+		if (seq !== state.seq.friend) return;
+		const users = dedupeUsers(data.users);
+		if (!users.length) {
+			els.friendResults.innerHTML = '<div class="empty">没有找到用户</div>';
+			return;
+		}
+		for (const user of users) {
+			const action = user.state === 'friend' ? '已是好友'
+				: user.state === 'incoming' ? '接受'
+				: user.state === 'outgoing' ? '已申请' : '加好友';
+			els.friendResults.appendChild(resultButton(user, {
+				action,
+				onClick: () => {
+					if (user.state === 'incoming') return handleAccept(user);
+					if (user.state === 'friend') return toast('你们已经是好友');
+					handleRequest(user);
+				},
+				onAction: () => {
+					if (user.state === 'incoming') return handleAccept(user);
+					if (user.state === 'friend') return toast('你们已经是好友');
+					if (user.state === 'outgoing') return toast('已发送好友申请');
+					handleRequest(user);
 				}
 			}));
 		}
 	} catch (error) {
-		target.innerHTML = '<div class="empty">搜索失败：' + error.message + '</div>';
+		if (seq !== state.seq.friend) return;
+		els.friendResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
 	}
 }
 
 async function groupSearchUsers(query) {
+	const seq = ++state.seq.group;
 	els.groupResults.innerHTML = '';
 	if (!query.trim()) return;
 	try {
 		const data = await api.searchUsers(query.trim());
-		for (const user of data.users || []) {
+		if (seq !== state.seq.group) return;
+		for (const user of dedupeUsers(data.users)) {
 			if (state.selected.has(user.handle)) continue;
-			els.groupResults.appendChild(resultButton(user, () => {
-				state.selected.set(user.handle, user);
-				renderSelected();
-				groupSearchUsers(query);
+			els.groupResults.appendChild(resultButton(user, {
+				action: '添加',
+				onAction: () => {
+					state.selected.set(user.handle, user);
+					renderSelected();
+					groupSearchUsers(query);
+				}
 			}));
 		}
 	} catch (error) {
-		els.groupResults.innerHTML = '<div class="empty">搜索失败：' + error.message + '</div>';
+		if (seq !== state.seq.group) return;
+		els.groupResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
 	}
 }
 
@@ -537,28 +942,6 @@ function renderSelected() {
 	}
 }
 
-async function searchSecretUsers(query) {
-	els.secretResults.innerHTML = '';
-	if (!query.trim()) return;
-	try {
-		const data = await api.searchUsers(query.trim());
-		for (const user of data.users || []) {
-			els.secretResults.appendChild(resultButton(user, async () => {
-				try {
-					const session = await startSecret(user);
-					closeModal();
-					renderChatList();
-					openSecret(session);
-				} catch (error) {
-					els.modalError.textContent = error.message;
-				}
-			}));
-		}
-	} catch (error) {
-		els.secretResults.innerHTML = '<div class="empty">搜索失败：' + error.message + '</div>';
-	}
-}
-
 async function createGroup() {
 	const title = els.groupTitle.value.trim();
 	if (!title) {
@@ -571,8 +954,116 @@ async function createGroup() {
 		await loadChats();
 		await openChat(data.chat);
 	} catch (error) {
-		els.modalError.textContent = error.message;
+		els.modalError.textContent = friendlyError(error);
 	}
+}
+
+async function joinGroup() {
+	const id = els.groupId.value.trim();
+	if (!id) {
+		els.modalError.textContent = '请输入群 ID';
+		return;
+	}
+	try {
+		const data = await api.joinGroup(id);
+		closeModal();
+		await loadChats();
+		await openChat(data.chat);
+		toast(data.joined ? '已加入群聊' : '你已在这个群里');
+	} catch (error) {
+		els.modalError.textContent = friendlyError(error);
+	}
+}
+
+async function searchSecretUsers(query) {
+	const seq = ++state.seq.secret;
+	els.secretResults.innerHTML = '';
+	if (!query.trim()) return;
+	try {
+		const data = await api.searchUsers(query.trim());
+		if (seq !== state.seq.secret) return;
+		for (const user of dedupeUsers(data.users)) {
+			els.secretResults.appendChild(resultButton(user, {
+				action: '发起加密',
+				onAction: async () => {
+					try {
+						const session = await startSecret(user);
+						closeModal();
+						renderChatList();
+						openSecret(session);
+					} catch (error) {
+						els.modalError.textContent = friendlyError(error);
+					}
+				}
+			}));
+		}
+	} catch (error) {
+		if (seq !== state.seq.secret) return;
+		els.secretResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+	}
+}
+
+function openSettings() {
+	els.settingsModal.classList.remove('hidden');
+	els.settingsError.textContent = '';
+	els.settingsName.value = state.me.display_name || '';
+	els.settingsId.value = '@' + state.me.handle;
+	paintAvatar(els.settingsAvatar, state.me.avatar, state.me.display_name || state.me.handle);
+}
+
+function closeSettings() {
+	els.settingsModal.classList.add('hidden');
+}
+
+async function saveSettings() {
+	els.settingsSave.disabled = true;
+	els.settingsError.textContent = '';
+	try {
+		const name = els.settingsName.value.trim();
+		const data = await api.updateProfile({ display_name: name });
+		state.me = data.user;
+		els.meName.textContent = state.me.display_name || state.me.handle;
+		paintAvatar(els.meAvatar, state.me.avatar, state.me.display_name || state.me.handle);
+		closeSettings();
+		toast('资料已保存');
+	} catch (error) {
+		els.settingsError.textContent = friendlyError(error);
+	} finally {
+		els.settingsSave.disabled = false;
+	}
+}
+
+async function onAvatarPicked(file) {
+	if (!file) return;
+	if (file.size > Math.min(state.maxFileBytes, 4 * 1024 * 1024)) {
+		toast('头像不能超过 4MB');
+		return;
+	}
+	if (file.type && !/^image\//i.test(file.type)) {
+		toast('请选择图片文件');
+		return;
+	}
+	try {
+		toast('正在上传头像…');
+		const uploaded = await api.uploadFile(file);
+		const data = await api.updateProfile({ avatar_file_id: uploaded.file.id });
+		state.me = data.user;
+		paintAvatar(els.settingsAvatar, state.me.avatar, state.me.display_name || state.me.handle);
+		paintAvatar(els.meAvatar, state.me.avatar, state.me.display_name || state.me.handle);
+		loadChats();
+		toast('头像已更新');
+	} catch (error) {
+		toast('头像更新失败：' + friendlyError(error));
+	}
+}
+
+function callPeer(video) {
+	if (!state.active || state.active.type !== 'direct') return;
+	if (!state.canCall) {
+		toast('先加好友才能通话');
+		return;
+	}
+	startCall(state.active.peer, video);
 }
 
 function bindEvents() {
@@ -591,8 +1082,9 @@ function bindEvents() {
 			state.me = data.user;
 			showApp();
 			await loadChats();
+			await Promise.all([loadFriends(), loadRequests()]);
 		} catch (error) {
-			setAuthError(error.message);
+			setAuthError(friendlyError(error));
 		} finally {
 			els.authSubmit.disabled = false;
 		}
@@ -601,6 +1093,19 @@ function bindEvents() {
 	$('#logout').addEventListener('click', async () => {
 		try { closeSecret(); closeChatSocket(); await api.logout(); } catch (error) { /* ignore */ }
 		location.href = '/';
+	});
+
+	$('#open-settings').addEventListener('click', openSettings);
+	$('#settings-close').addEventListener('click', closeSettings);
+	els.settingsSave.addEventListener('click', saveSettings);
+	els.avatarPicker.addEventListener('click', () => els.avatarInput.click());
+	els.avatarInput.addEventListener('change', () => {
+		const file = (els.avatarInput.files || [])[0];
+		els.avatarInput.value = '';
+		onAvatarPicked(file);
+	});
+	els.settingsModal.addEventListener('click', (event) => {
+		if (event.target === els.settingsModal) closeSettings();
 	});
 
 	$('#new-chat').addEventListener('click', openModal);
@@ -612,13 +1117,25 @@ function bindEvents() {
 		button.addEventListener('click', () => switchTab(button.dataset.tab));
 	});
 
+	els.chatFilter.addEventListener('input', () => {
+		state.chatFilter = els.chatFilter.value;
+		renderChatList();
+	});
 	els.userSearch.addEventListener('input', () => {
 		clearTimeout(state.searchTimer);
-		state.searchTimer = setTimeout(() => searchUsers(els.userSearch.value, els.userResults), 250);
+		state.searchTimer = setTimeout(() => searchUsers(els.userSearch.value, els.userResults), 240);
+	});
+	els.friendSearch.addEventListener('input', () => {
+		clearTimeout(state.friendTimer);
+		state.friendTimer = setTimeout(() => searchFriends(els.friendSearch.value), 240);
 	});
 	els.groupSearch.addEventListener('input', () => {
-		clearTimeout(state.searchTimer);
-		state.searchTimer = setTimeout(() => groupSearchUsers(els.groupSearch.value), 250);
+		clearTimeout(state.groupTimer);
+		state.groupTimer = setTimeout(() => groupSearchUsers(els.groupSearch.value), 240);
+	});
+	els.secretSearch.addEventListener('input', () => {
+		clearTimeout(state.secretTimer);
+		state.secretTimer = setTimeout(() => searchSecretUsers(els.secretSearch.value), 240);
 	});
 	els.attachFile.addEventListener('click', () => els.fileInput.click());
 	els.fileInput.addEventListener('change', async () => {
@@ -626,11 +1143,11 @@ function bindEvents() {
 		els.fileInput.value = '';
 		await uploadFiles(files);
 	});
-	els.secretSearch.addEventListener('input', () => {
-		clearTimeout(state.searchTimer);
-		state.searchTimer = setTimeout(() => searchSecretUsers(els.secretSearch.value), 250);
-	});
 	els.createGroup.addEventListener('click', createGroup);
+	els.joinGroup.addEventListener('click', joinGroup);
+
+	els.callAudio.addEventListener('click', () => callPeer(false));
+	els.callVideo.addEventListener('click', () => callPeer(true));
 
 	els.composer.addEventListener('submit', (event) => {
 		event.preventDefault();
@@ -647,6 +1164,20 @@ function bindEvents() {
 		els.input.style.height = Math.min(els.input.scrollHeight, 140) + 'px';
 	});
 	els.back.addEventListener('click', closeChat);
+	els.chatSub.addEventListener('click', async () => {
+		if (!state.active || state.active.type !== 'group') return;
+		try {
+			await navigator.clipboard.writeText(state.active.id);
+			toast('群 ID 已复制');
+		} catch (error) {
+			toast(state.active.id);
+		}
+	});
+	document.addEventListener('keydown', (event) => {
+		if (event.key !== 'Escape') return;
+		if (!els.settingsModal.classList.contains('hidden')) return closeSettings();
+		if (!els.modal.classList.contains('hidden')) return closeModal();
+	});
 }
 
 window.addEventListener('chat:event', (event) => {
@@ -657,6 +1188,13 @@ window.addEventListener('chat:event', (event) => {
 			pushMessage(data.message);
 		}
 		loadChats();
+		return;
+	}
+	if (data.type === 'friend') {
+		loadFriends();
+		loadRequests();
+		if (data.event === 'request') toast('收到新的好友申请');
+		if (data.event === 'accepted') toast('好友申请已通过');
 		return;
 	}
 	if (data.type === 'update') loadChats();
@@ -717,10 +1255,11 @@ async function init() {
 			state.me = user;
 			showApp();
 			await loadChats();
+			await Promise.all([loadFriends(), loadRequests()]);
 			return;
 		}
 	} catch (error) {
-		setAuthError(error.message);
+		setAuthError(friendlyError(error));
 	}
 	showAuth('login');
 }

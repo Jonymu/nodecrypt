@@ -119,8 +119,10 @@ export async function requireUser(request, env) {
 	const token = readCookie(request, COOKIE);
 	if (!token) return null;
 	const user = await env.DB.prepare(
-		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name ' +
+		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, ' +
+		"COALESCE(p.avatar_file_id, '') AS avatar " +
 		'FROM sessions s JOIN users u ON u.id = s.user_id ' +
+		'LEFT JOIN profiles p ON p.user_id = u.id ' +
 		'WHERE s.token_hash = ? AND s.expires_at > ?'
 	).bind(await sha256Hex(token), Date.now()).first();
 	return user || null;
@@ -174,7 +176,7 @@ async function register(request, env) {
 	}
 
 	const session = await createSession(env, id, request);
-	return json({ user: { id, handle, display_name: displayName } }, 201, { 'set-cookie': session.cookie });
+	return json({ user: { id, handle, display_name: displayName, avatar: '' } }, 201, { 'set-cookie': session.cookie });
 }
 
 async function login(request, env) {
@@ -185,7 +187,9 @@ async function login(request, env) {
 	if (!body || !handle || typeof body.password !== 'string') return json({ error: 'bad credentials' }, 400);
 
 	const user = await env.DB.prepare(
-		'SELECT id, handle, display_name, password_hash, password_salt FROM users WHERE handle_lower = ?'
+		'SELECT u.id, u.handle, u.display_name, u.password_hash, u.password_salt, ' +
+		"COALESCE(p.avatar_file_id, '') AS avatar " +
+		'FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.handle_lower = ?'
 	).bind(handle.toLowerCase()).first();
 	if (!user || !(await verifyPassword(body.password, user.password_salt, user.password_hash))) {
 		return json({ error: 'wrong ID or password' }, 401);
@@ -193,7 +197,7 @@ async function login(request, env) {
 
 	const session = await createSession(env, user.id, request);
 	return json({
-		user: { id: user.id, handle: user.handle, display_name: user.display_name }
+		user: { id: user.id, handle: user.handle, display_name: user.display_name, avatar: user.avatar || '' }
 	}, 200, { 'set-cookie': session.cookie });
 }
 

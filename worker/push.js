@@ -5,8 +5,8 @@ export async function pushToUsers(env, userIds, payload) {
 	const ids = Array.from(new Set((userIds || []).filter(Boolean).map(String))).slice(0, 200);
 	if (!ids.length) return;
 	try {
-		const id = env.CHAT_ROOM.idFromName('chat-room');
-		await env.CHAT_ROOM.get(id).fetch('https://nodecrypt.internal/internal/push', {
+		const id = env.CHAT_ROOM.idFromName('skylark-room');
+		await env.CHAT_ROOM.get(id).fetch('https://skylark.internal/internal/push', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ userIds: ids, payload })

@@ -1,12 +1,12 @@
 {
-  "name": "nodecrypt",
+  "name": "skylark-chat",
   "version": "1.0.0",
-  "description": "端到端加密房间",
+  "description": "Skylark 云雀 —— 自托管的私密聊天（账号、好友、群聊、语音视频、Secret Chat）",
   "main": "worker/index.js",
   "scripts": {
     "build": "vite build",
     "test": "node --test test/*.test.mjs",
-    "verify": "npm test && npm run build && wrangler deploy --dry-run --outdir /tmp/nodecrypt-verify && node --check server/server.js",
+    "verify": "npm test && npm run build && wrangler deploy --dry-run --outdir /tmp/skylark-verify && node --check server/server.js",
     "dev": " wrangler dev",
     "deploy": " wrangler deploy",
     "publish": " wrangler publish",
@@ -14,15 +14,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Jonymu/nodecrypt.git"
+    "url": "git+https://github.com/Jonymu/skylark-chat.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/Jonymu/nodecrypt/issues"
+    "url": "https://github.com/Jonymu/skylark-chat/issues"
   },
-  "homepage": "https://github.com/Jonymu/nodecrypt#readme",
+  "homepage": "https://chat.120985.xyz/",
   "devDependencies": {
     "autoprefixer": "^10.4.21",
     "cssnano": "^7.0.7",

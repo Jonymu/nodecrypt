@@ -8,7 +8,8 @@ import { historyStatus, handleHistory } from './history.js';
 import { handleAuth, requireUser } from './auth.js';
 import { handleChats } from './chats.js';
 import { handleFiles } from './files.js';
-import { handleUserSearch } from './users.js';
+import { handleUsers } from './users.js';
+import { areFriends, handleFriends } from './friends.js';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -26,8 +27,8 @@ function jsonResponse(data, status = 200) {
 // SFU 控制面：会话创建/订阅前先问 DO 预算，订阅/关闭后记录轨道时长
 // SFU control plane: ask the DO for budget, then account subscribed track-seconds
 async function sfuDo(env, path, init) {
-  const id = env.CHAT_ROOM.idFromName('chat-room');
-  return env.CHAT_ROOM.get(id).fetch('https://nodecrypt.internal' + path, init);
+  const id = env.CHAT_ROOM.idFromName('skylark-room');
+  return env.CHAT_ROOM.get(id).fetch('https://skylark.internal' + path, init);
 }
 
 async function handleSfuRequest(request, env, url) {
@@ -150,14 +151,14 @@ export default {
     // 处理 WebSocket：/api/secret/ws 由 DO 鉴权并转发；其余走旧房间模式
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader && upgradeHeader === 'websocket') {
-      const id = env.CHAT_ROOM.idFromName('chat-room');
+      const id = env.CHAT_ROOM.idFromName('skylark-room');
       const stub = env.CHAT_ROOM.get(id);
       return stub.fetch(request);
     }
 
     // 公开房间目录（存在同一个 Durable Object 的 storage 里）
     if (url.pathname === '/api/rooms' || url.pathname.startsWith('/api/rooms/')) {
-      const id = env.CHAT_ROOM.idFromName('chat-room');
+      const id = env.CHAT_ROOM.idFromName('skylark-room');
       return env.CHAT_ROOM.get(id).fetch(request);
     }
 
@@ -178,11 +179,18 @@ export default {
       return handleFiles(request, env, url, user);
     }
 
-    // 用户搜索（需要登录）
-    if (url.pathname === '/api/users/search') {
+    // 用户搜索 / 资料（需要登录）
+    if (url.pathname === '/api/users/search' || url.pathname === '/api/users/me') {
       const user = await requireUser(request, env);
       if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
-      return handleUserSearch(request, env, url, user);
+      return handleUsers(request, env, url, user);
+    }
+
+    // 好友关系（需要登录）
+    if (url.pathname === '/api/friends' || url.pathname.startsWith('/api/friends/')) {
+      const user = await requireUser(request, env);
+      if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleFriends(request, env, url, user);
     }
 
     // 会话 / 群 / 消息（需要登录）
@@ -660,7 +668,7 @@ export class ChatRoom {  constructor(state, env) {
       try { connection.send(JSON.stringify(payload)); } catch (error) { /* ignore */ }
     };
 
-    connection.addEventListener('message', (event) => {
+    connection.addEventListener('message', async (event) => {
       if (typeof event.data !== 'string' || event.data.length > 128 * 1024) return;
       let data = null;
       try { data = JSON.parse(event.data); } catch (error) { return; }
@@ -669,6 +677,17 @@ export class ChatRoom {  constructor(state, env) {
 
       const to = String(data.to || '');
       if (!to || to === uid) return;
+
+      // 语音/视频通话要求双方已是好友（服务端兜底，前端也会提示）
+      if (data.type.startsWith('call-')) {
+        let allowed = false;
+        try { allowed = await areFriends(this.env, uid, to); } catch (error) { allowed = false; }
+        if (!allowed) {
+          send({ type: 'call-error', code: 'friend_required' });
+          return;
+        }
+      }
+
       const envelope = { ...data, from: uid, fromHandle: handle, fromName: name };
       const targets = this.secretSockets[to];
       if (targets && targets.size > 0) {
@@ -677,6 +696,8 @@ export class ChatRoom {  constructor(state, env) {
         }
       } else if (data.type === 'offer' || data.type === 'message') {
         send({ type: 'error', code: 'offline', sessionId: data.sessionId || null });
+      } else if (data.type.startsWith('call-')) {
+        send({ type: 'call-error', code: 'offline' });
       }
     });
 

@@ -4,7 +4,7 @@
 // token 不会出现在前端。文件按原样保存（明文），适合自部署自用。
 // 配置：KVAULT_URL、KVAULT_TOKEN、KVAULT_FOLDER（可选）、KVAULT_MAX_MB（可选）。
 
-const DEFAULT_FOLDER = 'nodecrypt';
+const DEFAULT_FOLDER = 'skylark';
 const DEFAULT_MAX_MB = 25;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 30;

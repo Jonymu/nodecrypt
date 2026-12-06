@@ -63,6 +63,7 @@ async function handleMessage(raw) {
 		return;
 	}
 	if (!data || typeof data.type !== 'string') return;
+	if (data.type.startsWith('call-')) return notify('secret:signal', data);
 	if (data.type === 'offer') return acceptOffer(data);
 	if (data.type === 'answer') return acceptAnswer(data);
 	if (data.type === 'message') return acceptMessage(data);
@@ -127,6 +128,11 @@ async function acceptMessage(data) {
 	trim(session);
 	persist();
 	notify('secret:message', { session });
+}
+
+// 语音/视频通话复用同一条加密通道做信令；媒体走 WebRTC P2P
+export function sendSecretSignal(payload) {
+	sendRaw(payload);
 }
 
 export function initSecret() {

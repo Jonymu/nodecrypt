@@ -1,7 +1,7 @@
 {
-  "name": "nodecrypt-server",
+  "name": "skylark-server",
   "version": "1.0.0",
-  "description": "NodeCrypt Server",
+  "description": "Skylark server (legacy)",
   "main": "server.js",
   "author": "Zoltan Hajdu",
   "license": "ISC",

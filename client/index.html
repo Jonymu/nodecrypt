@@ -3,56 +3,74 @@
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
-	<title>NodeCrypt · Account</title>
+	<meta name="theme-color" content="#10141c">
+	<meta name="description" content="Skylark 云雀 —— 自托管的私密聊天：账号、群聊、好友、语音视频通话与端到端加密 Secret Chat。">
+	<title>Skylark · 云雀聊天</title>
 	<link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
 	<link rel="stylesheet" href="./css/account.css">
 </head>
 <body>
 	<div id="auth-view" class="auth-view">
+		<div class="auth-glow" aria-hidden="true"></div>
 		<div class="auth-card">
-			<h1>NodeCrypt</h1>
-			<p class="auth-sub" id="auth-sub">登录你的账号</p>
+			<div class="brand-mark" aria-hidden="true">
+				<svg viewBox="0 0 48 48" width="44" height="44"><path d="M6 26c8-2 12-8 18-14 5-5 12-6 18-4-3 6-5 12-11 16-5 4-11 5-17 5l-5 9-3-8z" fill="currentColor"/><circle cx="31" cy="15" r="2" fill="#10141c"/></svg>
+			</div>
+			<h1>Skylark</h1>
+			<p class="auth-sub" id="auth-sub">登录你的云雀账号</p>
 			<form id="auth-form" autocomplete="on">
 				<label class="field">
-					<span>ID（唯一，用于登录/搜索/加好友）</span>
-					<input id="auth-username" name="handle" type="text" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username" required>
+					<span>ID（唯一，用于登录 / 搜索 / 加好友）</span>
+					<input id="auth-username" name="handle" type="text" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" autocomplete="username" required placeholder="例如 sky_2026">
 				</label>
 				<label class="field hidden" id="display-field">
-					<span>名称（随意，可不填）</span>
-					<input id="auth-display" name="display_name" type="text" maxlength="32" autocomplete="nickname">
+					<span>名称（随意，可重复）</span>
+					<input id="auth-display" name="display_name" type="text" maxlength="32" autocomplete="nickname" placeholder="别人看到的名字">
 				</label>
 				<label class="field">
 					<span>密码</span>
-					<input id="auth-password" name="password" type="password" minlength="6" maxlength="128" autocomplete="current-password" required>
+					<input id="auth-password" name="password" type="password" minlength="6" maxlength="128" autocomplete="current-password" required placeholder="至少 6 位">
 				</label>
 				<button type="submit" id="auth-submit" class="primary">登录</button>
 			</form>
 			<button type="button" id="auth-switch" class="link-btn">没有账号？注册</button>
 			<p id="auth-error" class="error" role="alert"></p>
+			<p class="auth-foot">自托管 · 好友与群聊 · Secret Chat 不落盘</p>
 		</div>
 	</div>
 
 	<div id="app-view" class="app hidden">
 		<aside class="sidebar">
 			<header class="sidebar-head">
-				<div class="me">
-					<span id="me-name"></span>
-					<span id="me-id" class="me-id"></span>
-				</div>
+				<button id="open-settings" type="button" class="me-btn" title="个人资料">
+					<span id="me-avatar" class="avatar avatar-me"></span>
+					<span class="me-text">
+						<span id="me-name" class="me-name"></span>
+						<span id="me-id" class="me-id"></span>
+					</span>
+				</button>
 				<div class="head-actions">
-					<button id="new-chat" type="button" title="新建会话" aria-label="新建会话">+</button>
+					<button id="new-chat" type="button" title="新建会话 / 好友" aria-label="新建会话">＋</button>
 					<button id="logout" type="button" title="退出登录" aria-label="退出登录">⎋</button>
 				</div>
 			</header>
+			<div class="sidebar-search">
+				<input id="chat-filter" type="search" placeholder="搜索会话" autocomplete="off">
+			</div>
 			<div id="chat-list" class="chat-list"></div>
 		</aside>
 
 		<main class="chat">
 			<header class="chat-head">
 				<button id="back" type="button" class="back" aria-label="返回">‹</button>
+				<span id="chat-avatar" class="avatar avatar-chat"></span>
 				<div class="chat-title-wrap">
 					<div id="chat-title" class="chat-title">选择一个会话</div>
 					<div id="chat-sub" class="chat-sub"></div>
+				</div>
+				<div class="chat-actions">
+					<button id="call-audio" type="button" class="icon-btn hidden" title="语音通话" aria-label="语音通话">☎</button>
+					<button id="call-video" type="button" class="icon-btn hidden" title="视频通话" aria-label="视频通话">▣</button>
 				</div>
 			</header>
 			<div id="messages" class="messages"></div>
@@ -60,7 +78,7 @@
 				<button id="attach-file" type="button" class="attach" title="发送文件" aria-label="发送文件">📎</button>
 				<input id="file-input" type="file" hidden multiple>
 				<textarea id="message-input" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-				<button type="submit" class="primary">发送</button>
+				<button type="submit" class="primary send-btn">发送</button>
 			</form>
 		</main>
 	</div>
@@ -68,35 +86,109 @@
 	<div id="modal" class="modal hidden">
 		<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
 			<header class="modal-head">
-				<h2 id="modal-title">新建会话</h2>
+				<h2 id="modal-title">新建</h2>
 				<button id="modal-close" type="button" aria-label="关闭">×</button>
 			</header>
 			<div class="tabs">
 				<button type="button" data-tab="direct" class="active">1:1</button>
+				<button type="button" data-tab="friends">好友</button>
 				<button type="button" data-tab="group">群聊</button>
 				<button type="button" data-tab="secret">加密 1:1</button>
 			</div>
 
 			<div id="tab-direct" class="tab-panel">
-				<input id="user-search" type="search" placeholder="搜索 ID" autocomplete="off">
+				<input id="user-search" type="search" placeholder="输入 ID 搜索用户" autocomplete="off">
 				<div id="user-results" class="results"></div>
+			</div>
+
+			<div id="tab-friends" class="tab-panel hidden">
+				<div class="panel-section">
+					<div class="section-title">加好友</div>
+					<input id="friend-search" type="search" placeholder="输入 ID 搜索并添加" autocomplete="off">
+					<div id="friend-results" class="results"></div>
+				</div>
+				<div class="panel-section">
+					<div class="section-title">好友申请 <span id="request-count" class="badge hidden">0</span></div>
+					<div id="friend-requests" class="results"></div>
+				</div>
+				<div class="panel-section">
+					<div class="section-title">我的好友</div>
+					<div id="friend-list" class="results"></div>
+				</div>
 			</div>
 
 			<div id="tab-secret" class="tab-panel hidden">
 				<input id="secret-search" type="search" placeholder="搜索 ID 发起加密聊天" autocomplete="off">
 				<div id="secret-results" class="results"></div>
-				<p class="hint">加密聊天不存服务器，需要双方同时在线。</p>
+				<p class="hint">加密聊天只存在于双方内存，需要同时在线，刷新即消失。</p>
 			</div>
 
 			<div id="tab-group" class="tab-panel hidden">
-				<input id="group-title" type="text" maxlength="64" placeholder="群名称">
-				<input id="group-search" type="search" placeholder="搜索 ID 并添加成员" autocomplete="off">
-				<div id="group-results" class="results"></div>
-				<div id="group-selected" class="chips"></div>
-				<button id="create-group" type="button" class="primary">创建群聊</button>
+				<div class="panel-section">
+					<div class="section-title">创建群聊</div>
+					<input id="group-title" type="text" maxlength="64" placeholder="群名称">
+					<input id="group-search" type="search" placeholder="搜索 ID 并添加成员" autocomplete="off">
+					<div id="group-results" class="results"></div>
+					<div id="group-selected" class="chips"></div>
+					<button id="create-group" type="button" class="primary">创建群聊</button>
+				</div>
+				<div class="panel-section">
+					<div class="section-title">加入已有群聊</div>
+					<input id="group-id" type="text" placeholder="粘贴群 ID（UUID）" autocomplete="off">
+					<button id="join-group" type="button" class="secondary">加入群聊</button>
+					<p class="hint">群 ID 在群聊标题下方，可复制发给朋友；加入后即可收发消息。</p>
+				</div>
 			</div>
 
 			<p id="modal-error" class="error" role="alert"></p>
+		</div>
+	</div>
+
+	<div id="settings-modal" class="modal hidden">
+		<div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+			<header class="modal-head">
+				<h2 id="settings-title">个人资料</h2>
+				<button id="settings-close" type="button" aria-label="关闭">×</button>
+			</header>
+			<div class="settings-body">
+				<button id="avatar-picker" type="button" class="avatar-picker" title="更换头像">
+					<span id="settings-avatar" class="avatar avatar-xl"></span>
+					<span class="avatar-hint">点击更换头像</span>
+				</button>
+				<input id="avatar-input" type="file" accept="image/*" hidden>
+				<label class="field">
+					<span>名称（随意）</span>
+					<input id="settings-name" type="text" maxlength="32">
+				</label>
+				<label class="field">
+					<span>ID（唯一，不可修改）</span>
+					<input id="settings-id" type="text" disabled>
+				</label>
+				<button id="settings-save" type="button" class="primary">保存资料</button>
+				<p class="hint">头像会作为普通文件上传到服务器（Telegram/R2/KV），仅登录用户可读取。</p>
+			</div>
+			<p id="settings-error" class="error" role="alert"></p>
+		</div>
+	</div>
+
+	<div id="call-overlay" class="call-layer hidden" data-state="idle">
+		<div class="call-card">
+			<div class="call-hero">
+				<span id="call-avatar" class="avatar avatar-xl"></span>
+				<div id="call-name" class="call-name"></div>
+				<div id="call-status" class="call-status">正在连接…</div>
+			</div>
+			<div class="call-videos hidden" id="call-videos">
+				<video id="remote-video" autoplay playsinline></video>
+				<video id="local-video" autoplay playsinline muted></video>
+			</div>
+			<div class="call-buttons">
+				<button id="call-accept" type="button" class="call-btn accept hidden">接听</button>
+				<button id="call-reject" type="button" class="call-btn reject hidden">拒绝</button>
+				<button id="call-mute" type="button" class="call-btn hidden">静音</button>
+				<button id="call-camera" type="button" class="call-btn hidden">关摄像头</button>
+				<button id="call-hangup" type="button" class="call-btn reject hidden">挂断</button>
+			</div>
 		</div>
 	</div>
 

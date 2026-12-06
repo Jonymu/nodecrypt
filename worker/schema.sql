@@ -71,3 +71,22 @@ CREATE TABLE IF NOT EXISTS files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files (owner_id);
+
+-- 用户资料：自定义头像（文件 id 复用 files 表）
+CREATE TABLE IF NOT EXISTS profiles (
+  user_id TEXT PRIMARY KEY,
+  avatar_file_id TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+
+-- 好友关系：pending 只存申请方向；accepted 双方各一行
+CREATE TABLE IF NOT EXISTS friendships (
+  user_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'accepted')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, peer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_friendships_peer ON friendships (peer_id, status);
+CREATE INDEX IF NOT EXISTS idx_friendships_user ON friendships (user_id, status);

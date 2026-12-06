@@ -94,3 +94,41 @@ export async function uploadFile(file) {
 export function searchUsers(query) {
 	return request('/api/users/search?q=' + encodeURIComponent(query));
 }
+
+export function updateProfile(patch) {
+	return sendJson('/api/users/me', 'PATCH', patch);
+}
+
+export function listFriends() {
+	return request('/api/friends');
+}
+
+export function friendRequests() {
+	return request('/api/friends/requests');
+}
+
+export function requestFriend(handle) {
+	return sendJson('/api/friends/request', 'POST', { handle });
+}
+
+export function acceptFriend(userId) {
+	return sendJson('/api/friends/accept', 'POST', { user_id: userId });
+}
+
+export function removeFriend(userId) {
+	return sendJson('/api/friends/remove', 'POST', { user_id: userId });
+}
+
+export function joinGroup(id) {
+	return sendJson('/api/chats/join', 'POST', { id });
+}
+
+const previewCache = new Map();
+
+export async function unfurl(url) {
+	if (previewCache.has(url)) return previewCache.get(url);
+	const data = await request('/api/unfurl?url=' + encodeURIComponent(url)).catch(() => null);
+	const value = data && data.title ? data : null;
+	previewCache.set(url, value);
+	return value;
+}

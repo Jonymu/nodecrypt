@@ -1,6 +1,7 @@
 // 会话、群与消息 / Chats, groups and messages
 
 import { pushToChatMembers } from './push.js';
+import { areFriends, friendIdSet } from './friends.js';
 //
 // 默认云消息：明文存 D1，成员按 chat_members 鉴权。1:1 Secret Chat 不经过
 // 这里——它不存服务端记录，由客户端单独实现（P3）。
@@ -69,12 +70,22 @@ async function membership(env, chatId, userId) {
 
 async function peerOf(env, chatId, userId) {
 	return env.DB.prepare(
-		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name FROM chat_members cm ' +
-		'JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? AND cm.user_id <> ? LIMIT 1'
+		"SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, COALESCE(p.avatar_file_id, '') AS avatar " +
+		'FROM chat_members cm JOIN users u ON u.id = cm.user_id ' +
+		'LEFT JOIN profiles p ON p.user_id = u.id ' +
+		'WHERE cm.chat_id = ? AND cm.user_id <> ? LIMIT 1'
 	).bind(chatId, userId).first();
 }
 
-async function chatSummary(env, chatId, userId) {
+// 非好友 1:1 限制：只能每天一条文字，不能发文件；返回错误码或 null。
+export function messageGate({ chatType, isFriend, kind, sentToday, limit = 1 }) {
+	if (chatType !== 'direct' || isFriend) return null;
+	if (kind === 'file') return 'friend_required';
+	if (Number(sentToday || 0) >= limit) return 'daily_limit';
+	return null;
+}
+
+async function chatSummary(env, chatId, userId, friendSet = null) {
 	const chat = await env.DB.prepare(
 		'SELECT id, type, title, created_at FROM chats WHERE id = ?'
 	).bind(chatId).first();
@@ -84,6 +95,9 @@ async function chatSummary(env, chatId, userId) {
 		'ORDER BY created_at DESC LIMIT 1'
 	).bind(chatId).first();
 	const peer = chat.type === 'direct' ? await peerOf(env, chatId, userId) : null;
+	const friend = chat.type === 'direct'
+		? (peer ? (friendSet ? friendSet.has(peer.id) : await areFriends(env, userId, peer.id)) : false)
+		: true;
 	let preview = '';
 	if (last) {
 		preview = String(last.body || '');
@@ -101,6 +115,7 @@ async function chatSummary(env, chatId, userId) {
 		type: chat.type,
 		title: chat.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : chat.title,
 		peer,
+		friend,
 		createdAt: chat.created_at,
 		lastMessage: last ? { body: preview.slice(0, 120), createdAt: last.created_at } : null
 	};
@@ -183,9 +198,10 @@ async function listChats(env, user) {
 		'FROM chats c JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ? ' +
 		'ORDER BY COALESCE(last_at, c.created_at) DESC LIMIT 100'
 	).bind(user.id).all();
+	const friendSet = await friendIdSet(env, user.id);
 	const chats = [];
 	for (const row of rows.results || []) {
-		const summary = await chatSummary(env, row.id, user.id);
+		const summary = await chatSummary(env, row.id, user.id, friendSet);
 		if (summary) chats.push(summary);
 	}
 	return chats;
@@ -194,14 +210,14 @@ async function listChats(env, user) {
 async function listMessages(env, chatId, before, after, limit) {
 	const rows = after > 0
 		? await env.DB.prepare(
-			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle ' +
-			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
+			"SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle, COALESCE(p.avatar_file_id, '') AS sender_avatar " +
+			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at > ? ' +
 			'ORDER BY m.created_at ASC LIMIT ?'
 		).bind(chatId, after, limit).all()
 		: await env.DB.prepare(
-			'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle ' +
-			'FROM messages m JOIN users u ON u.id = m.sender_id ' +
+			"SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle, COALESCE(p.avatar_file_id, '') AS sender_avatar " +
+			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
 			'ORDER BY m.created_at DESC LIMIT ?'
 		).bind(chatId, before, limit).all();
@@ -213,6 +229,7 @@ async function listMessages(env, chatId, before, after, limit) {
 		senderId: row.sender_id,
 		senderName: row.sender_name,
 		senderHandle: row.sender_handle,
+		senderAvatar: row.sender_avatar || '',
 		kind: row.kind,
 		body: row.body,
 		createdAt: row.created_at
@@ -224,6 +241,24 @@ async function sendMessage(env, chatId, user, body, request) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 	if (!allowSend(ip)) return { error: 'too many messages, slow down', status: 429 };
 	const kind = body && body.kind === 'file' ? 'file' : 'text';
+
+	const chat = await env.DB.prepare('SELECT type FROM chats WHERE id = ?').bind(chatId).first();
+	if (!chat) return { error: 'not found', status: 404 };
+	if (chat.type === 'direct') {
+		const peer = await peerOf(env, chatId, user.id);
+		const friend = peer ? await areFriends(env, user.id, peer.id) : false;
+		let sentToday = 0;
+		if (!friend) {
+			const row = await env.DB.prepare(
+				'SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND sender_id = ? AND created_at > ? AND deleted = 0'
+			).bind(chatId, user.id, Date.now() - 24 * 60 * 60 * 1000).first();
+			sentToday = Number(row && row.n) || 0;
+		}
+		const gate = messageGate({ chatType: chat.type, isFriend: friend, kind, sentToday });
+		if (gate === 'friend_required') return { error: 'friend_required', status: 403 };
+		if (gate === 'daily_limit') return { error: 'daily_limit', status: 403 };
+	}
+
 	let text = '';
 	if (kind === 'file') {
 		const file = normalizeFileBody(body && body.body);
@@ -254,11 +289,15 @@ async function chatDetail(env, chatId, user) {
 		.bind(chatId).first();
 	if (!chat) return null;
 	const rows = await env.DB.prepare(
-		'SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, cm.role AS role, cm.joined_at AS joinedAt ' +
-		'FROM chat_members cm JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? ORDER BY cm.joined_at'
+		"SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, COALESCE(p.avatar_file_id, '') AS avatar, " +
+		'cm.role AS role, cm.joined_at AS joinedAt ' +
+		'FROM chat_members cm JOIN users u ON u.id = cm.user_id ' +
+		'LEFT JOIN profiles p ON p.user_id = u.id ' +
+		'WHERE cm.chat_id = ? ORDER BY cm.joined_at'
 	).bind(chatId).all();
 	const members = rows.results || [];
 	const peer = chat.type === 'direct' ? members.find((member) => member.id !== user.id) || null : null;
+	const friend = chat.type === 'direct' && peer ? await areFriends(env, user.id, peer.id) : true;
 	return {
 		id: chat.id,
 		type: chat.type,
@@ -266,13 +305,37 @@ async function chatDetail(env, chatId, user) {
 		createdBy: chat.created_by,
 		createdAt: chat.created_at,
 		peer,
+		friend,
+		joinable: chat.type === 'group',
 		members
 	};
+}
+
+async function joinGroup(env, user, body) {
+	const id = String(body && body.id || '').trim();
+	if (!/^[0-9a-f-]{36}$/i.test(id)) return { error: 'bad group id', status: 400 };
+	const chat = await env.DB.prepare("SELECT id FROM chats WHERE id = ? AND type = 'group'").bind(id).first();
+	if (!chat) return { error: 'group not found', status: 404 };
+	const existing = await membership(env, id, user.id);
+	if (!existing) {
+		await env.DB.prepare(
+			'INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+		).bind(id, user.id, 'member', Date.now()).run();
+		await pushToChatMembers(env, id, { type: 'update', chatId: id });
+	}
+	return { chat: await chatSummary(env, id, user.id), status: 200, joined: !existing };
 }
 
 export async function handleChats(request, env, url, user) {
 	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
 	try {
+		if (url.pathname === '/api/chats/join' && request.method === 'POST') {
+			const body = await request.json().catch(() => null);
+			const result = await joinGroup(env, user, body);
+			if (result.error) return json({ error: result.error }, result.status);
+			return json({ chat: result.chat, joined: result.joined }, result.status);
+		}
+
 		const parts = url.pathname.split('/').filter(Boolean); // api/chats/...
 		const chatId = parts[2] || '';
 
