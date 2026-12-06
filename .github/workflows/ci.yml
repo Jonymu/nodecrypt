@@ -1,0 +1,41 @@
+name: CI
+
+# 每次推送到 main 或开 PR 时验证：依赖安装、前端构建、Worker 打包、独立服务器语法
+# Validate install, frontend build, worker bundle and standalone server syntax
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build frontend
+        run: npm run build
+
+      # dist/ 已生成，dry-run 会校验 wrangler.toml、Durable Object 绑定与静态资源
+      - name: Bundle worker (dry run)
+        run: npx wrangler deploy --dry-run --outdir .wrangler/dry-run
+
+      - name: Syntax check standalone server
+        run: node --check server/server.js
+
+      # 已知无法安全自动修复的告警（elliptic 等）记录在 docs/ai-memory/BUGS.md，
+      # 这里只做信息展示，不让 CI 长期变红
+      - name: Audit production dependencies (informational)
+        continue-on-error: true
+        run: npm audit --omit=dev
