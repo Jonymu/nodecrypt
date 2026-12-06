@@ -41,7 +41,7 @@ export default defineConfig({
 			// 输入文件（房间模式 + 账号模式预览）
 			input: {
 				main: 'client/index.html',
-				account: 'client/account.html'
+				room: 'client/room.html'
 			},
 			// Output options
 			// 输出选项

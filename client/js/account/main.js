@@ -390,7 +390,7 @@ function bindEvents() {
 
 	$('#logout').addEventListener('click', async () => {
 		try { await api.logout(); } catch (error) { /* ignore */ }
-		location.href = '/account.html';
+		location.href = '/';
 	});
 
 	$('#new-chat').addEventListener('click', openModal);
