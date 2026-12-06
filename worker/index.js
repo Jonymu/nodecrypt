@@ -2,6 +2,7 @@ import { generateClientId, encryptMessage, decryptMessage, logEvent, isString, i
 import { handleSfu } from './sfu.js';
 import { handleUnfurl } from './unfurl.js';
 import { trackKind, monthlyLimitBytes, monthOf, bytesForMs, liveBytes, settleExpired } from './sfu-budget.mjs';
+import { monthRange, realtimeBytes } from './sfu-billing.mjs';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -100,6 +101,42 @@ async function handleSfuRequest(request, env, url) {
   return handleSfu(request, env, url);
 }
 
+async function syncRealtimeBilling(env) {
+  const accountId = env.CF_ACCOUNT_ID;
+  const token = env.CF_API_TOKEN;
+  if (!accountId || !token) return;
+
+  const now = Date.now();
+  const { from, to } = monthRange(now);
+  const match = env.CF_REALTIME_METRIC_MATCH || 'realtime';
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/billable/usage?from=${from}&to=${to}`;
+  try {
+    const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    if (!response.ok) {
+      console.error('[sfu-billing] http ' + response.status);
+      return;
+    }
+    const data = await response.json();
+    if (!data || !Array.isArray(data.result)) {
+      console.error('[sfu-billing] unexpected response');
+      return;
+    }
+    const usage = realtimeBytes(data.result, match);
+    await sfuDo(env, '/internal/sfu-billing', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        month: monthOf(now),
+        bytes: usage.bytes,
+        matched: usage.matched,
+        fetchedAt: now
+      })
+    });
+  } catch (error) {
+    console.error('[sfu-billing] failed', error && (error.stack || error.message));
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -136,6 +173,11 @@ export default {
 
     // 其余全部交给 ASSETS 处理（自动支持 hash 文件名和 SPA fallback）
     return env.ASSETS.fetch(request);
+  },
+
+  // 每天校准一次 Cloudflare 账单里的 Realtime 用量（未配置 token 时直接跳过）
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(syncRealtimeBilling(env));
   }
 };
 
@@ -149,6 +191,7 @@ export class ChatRoom {  constructor(state, env) {
     this.sfuReady = null;
     this.sfuUsage = null;
     this.sfuLive = null;
+    this.sfuBilling = null;
     
     this.config = {
       seenTimeout: 60000,
@@ -346,8 +389,10 @@ export class ChatRoom {  constructor(state, env) {
       this.sfuReady = (async () => {
         const usage = await this.state.storage.get('sfuUsage');
         const live = await this.state.storage.get('sfuLive');
+        const billing = await this.state.storage.get('sfuBilling');
         this.sfuUsage = isObject(usage) ? usage : { month: monthOf(Date.now()), bytes: 0 };
         this.sfuLive = isObject(live) ? live : {};
+        this.sfuBilling = isObject(billing) ? billing : null;
       })();
     }
     await this.sfuReady;
@@ -367,10 +412,21 @@ export class ChatRoom {  constructor(state, env) {
     const settled = settleExpired(this.sfuUsage, this.sfuLive, now);
     this.sfuUsage = settled.usage;
     this.sfuLive = settled.live;
-    const usedBytes = this.sfuUsage.bytes + liveBytes(this.sfuLive, now);
+    const estimateBytes = this.sfuUsage.bytes + liveBytes(this.sfuLive, now);
+    const billing = this.sfuBilling;
+    const billingFresh = isObject(billing) &&
+      billing.month === this.sfuUsage.month &&
+      Number(billing.matched) > 0 &&
+      now - (Number(billing.fetchedAt) || 0) < 72 * 60 * 60 * 1000;
+    const billingBytes = billingFresh ? Math.max(0, Number(billing.bytes) || 0) : null;
+    const usedBytes = billingBytes == null ? estimateBytes : Math.max(estimateBytes, billingBytes);
     if (settled.changed) await this.persistSfuState();
     return {
       month: this.sfuUsage.month,
+      estimateBytes,
+      billingBytes,
+      billingFetchedAt: billingFresh ? billing.fetchedAt : null,
+      source: billingBytes == null ? 'estimate' : 'billing',
       usedBytes,
       liveTracks: Object.keys(this.sfuLive).length
     };
@@ -426,6 +482,29 @@ export class ChatRoom {  constructor(state, env) {
       }, 503);
     }
     return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
+  }
+
+  // 保存 Cloudflare 账单校准值（由每日 cron 写入）
+  async handleSfuBilling(request) {
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (error) {
+      body = null;
+    }
+    if (!isObject(body) || typeof body.bytes !== 'number' || !isString(body.month)) {
+      return jsonResponse({ error: 'bad body' }, 400);
+    }
+
+    await this.loadSfuState();
+    this.sfuBilling = {
+      month: body.month,
+      bytes: Math.max(0, Math.round(body.bytes)),
+      matched: Math.max(0, Math.round(Number(body.matched) || 0)),
+      fetchedAt: Number(body.fetchedAt) || Date.now()
+    };
+    await this.state.storage.put('sfuBilling', this.sfuBilling);
+    return jsonResponse({ ok: true });
   }
 
   async handleSfuUsage(request) {
@@ -494,6 +573,9 @@ export class ChatRoom {  constructor(state, env) {
       }
       if (url.pathname === '/internal/sfu-usage') {
         return this.handleSfuUsage(request);
+      }
+      if (url.pathname === '/internal/sfu-billing') {
+        return this.handleSfuBilling(request);
       }
       // 非 WebSocket 请求：公开房间目录的 HTTP 接口
       return this.handleApi(request);

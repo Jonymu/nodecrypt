@@ -234,8 +234,27 @@ wrangler secret put SFU_MONTHLY_LIMIT_GB   # 例如 100
 ```
 
 - 超过预算后：新的 SFU 会话与订阅请求返回 503，前端自动回退 mesh，已有通话不中断。
-- 查看当前估算：`GET /api/sfu/usage`（返回 `month` / `usedBytes` / `limitBytes` / `liveTracks`）。
+- 查看当前估算：`GET /api/sfu/usage`（返回 `month` / `estimateBytes` / `billingBytes` / `source` / `usedBytes` / `limitBytes` / `liveTracks`）。
 - 计量是近似值：崩溃未关闭的轨道最多按 4 小时计；每个订阅者分别计（与 Cloudflare egress 计费一致）。
+
+**用 Cloudflare 账单校准（可选）**
+
+估算和真实账单会有偏差。想按账单收敛，可以给 Worker 一个只读账单 token，每天自动拉一次 Realtime 用量：
+
+1. 创建一个只有 **Account → Billing → Read** 权限的 API Token。
+2. 设置两个 secret：
+
+```bash
+wrangler secret put CF_ACCOUNT_ID
+wrangler secret put CF_API_TOKEN
+```
+
+3. 部署后，`wrangler.toml` 里的每日 cron（03:17 UTC）会自动校准。
+
+- 账单里的 Realtime 用量由 SFU 和 TURN 共用；本项目默认只用 SFU，数字会略保守。
+- 门禁取 `max(估算, 账单)`；API 失败、没有匹配到 Realtime 记录、或数据超过 72 小时未更新时，自动回退估算。
+- 指标匹配默认 `realtime`；账单命名不同时用 `CF_REALTIME_METRIC_MATCH` 调整。
+- 该账单接口目前是 Alpha 且已标记弃用，可能变动；失败不会关闭 SFU，只是退回估算。
 
 #### 自动回退
 

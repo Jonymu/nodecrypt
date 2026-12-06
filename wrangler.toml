@@ -18,3 +18,7 @@ bindings = [
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ChatRoom"]
+
+# 每日校准 Cloudflare 账单里的 Realtime 用量（未配置 CF_API_TOKEN 时自动跳过）
+[triggers]
+crons = ["17 3 * * *"]

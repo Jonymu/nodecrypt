@@ -234,8 +234,27 @@ wrangler secret put SFU_MONTHLY_LIMIT_GB   # e.g. 100
 ```
 
 - When exceeded, new SFU sessions and subscriptions return 503 and the client falls back to mesh; ongoing calls continue.
-- Inspect the estimate: `GET /api/sfu/usage` (`month` / `usedBytes` / `limitBytes` / `liveTracks`).
+- Inspect the estimate: `GET /api/sfu/usage` (`month` / `estimateBytes` / `billingBytes` / `source` / `usedBytes` / `limitBytes` / `liveTracks`).
 - The estimate is approximate: tracks that never close are billed for at most 4 hours; each subscriber is counted separately, matching Cloudflare egress billing.
+
+**Reconcile with Cloudflare billing (optional)**
+
+The estimate can drift from the real bill. Give the Worker a read-only billing token and it will pull Realtime usage once a day:
+
+1. Create an API token with **Account → Billing → Read** only.
+2. Set the secrets:
+
+```bash
+wrangler secret put CF_ACCOUNT_ID
+wrangler secret put CF_API_TOKEN
+```
+
+3. Deploy; the daily cron in `wrangler.toml` (03:17 UTC) does the rest.
+
+- Realtime billing covers SFU and TURN together; this project only uses SFU by default, so the number is slightly conservative.
+- The gate uses `max(estimate, billing)`; it falls back to the estimate when the API fails, no Realtime record matches, or the data is older than 72 hours.
+- The metric match defaults to `realtime`; adjust with `CF_REALTIME_METRIC_MATCH` if your bill names it differently.
+- The billing endpoint is Alpha and marked deprecated; failures only fall back to the estimate, they never disable SFU.
 
 #### Automatic fallback
 

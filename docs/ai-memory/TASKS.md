@@ -10,6 +10,7 @@
 | 2 | `/api/sfu/session` 限流 | DONE（2026-12-06） | 10 次/分钟/IP，计数在 DO storage |
 | 2b | SFU publish/subscribe 与成员绑定 | TODO | 知道 sessionId 即可操作；彻底修需会话与房间成员关联 |
 | 2c | SFU 月度流量预算（估算） | DONE（2026-12-06） | `SFU_MONTHLY_LIMIT_GB` 默认 1000 GB，0=不限；超限新会话/订阅 503；`GET /api/sfu/usage` |
+| 2d | Cloudflare 账单校准 | DONE（2026-12-06） | 每日 cron 拉 `/billable/usage`，匹配 Realtime GB；取 max(估算,账单)；失败回退估算；需 `CF_ACCOUNT_ID`/`CF_API_TOKEN` |
 | 3 | 修掉 `onClientLeft` 死代码 | DONE（2026-12-06） | 删除未使用的回调注册 |
 | 4 | `/api/unfurl` 限流 | DONE（2026-12-06） | 30 次/分钟/IP，单 isolate；DNS rebinding 仍未解决 |
 | 5 | 单 DO 分片 | TODO | 规模需要时再动 |
