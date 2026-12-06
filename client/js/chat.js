@@ -198,6 +198,29 @@ function videoContent(text) {
 	}).join('');
 }
 
+// K-Vault 云文件：消息里只带链接；图片/视频/音频直接内联，其余给下载链接
+// K-Vault cloud file: inline media when possible, otherwise a download link
+function cloudFileContent(text) {
+	if (!text || typeof text !== 'object') return '';
+	const share = /^https?:\/\//i.test(String(text.url || '')) ? String(text.url) : '';
+	const direct = /^https?:\/\//i.test(String(text.download || '')) ? String(text.download) : share;
+	if (!direct) return '';
+	const name = escapeHTML(String(text.name || 'file'));
+	const size = formatFileSize(Number(text.size) || 0);
+	const mime = String(text.mime || '');
+	const safeUrl = escapeHTML(direct);
+	const safeDownload = escapeHTML(share || direct);
+	let preview = '';
+	if (/^image\//i.test(mime)) {
+		preview = `<a href="${safeDownload}" target="_blank" rel="noopener noreferrer"><img class="bubble-img" src="${safeUrl}" alt="${name}"></a>`;
+	} else if (/^video\//i.test(mime)) {
+		preview = `<video class="bubble-video" src="${safeUrl}" controls playsinline preload="metadata"></video>`;
+	} else if (/^audio\//i.test(mime)) {
+		preview = `<audio controls src="${safeUrl}"></audio>`;
+	}
+	return `${preview}<div class="cloud-file"><a href="${safeDownload}" target="_blank" rel="noopener noreferrer">${name}</a><span class="cloud-file-size">${size}</span></div>`;
+}
+
 function quoteHtml(quote) {
 	if (!quote || (!quote.text && !quote.name)) return '';
 	const name = escapeHTML(quote.name || '');
@@ -216,9 +239,11 @@ function buildBubble(opts) {
 	if (meta && meta.mention) className += ' mention-me';
 	if (meta && meta.recalled) className += ' recalled';
 
+	const isCloudBubble = msgType === 'cloud_file' || msgType === 'cloud_file_private';
 	const isImageBubble = msgType === 'image' || msgType === 'image_private' || msgType === 'image_thumb';
 	const isVideoBubble = msgType === 'video' || msgType === 'video_private';
 	const isAudioBubble = msgType === 'audio' || msgType === 'audio_private';
+	if (isCloudBubble) className += ' cloud-bubble';
 	if (isImageBubble) className += msgType === 'image_thumb' ? ' media-bubble thumb-bubble' : ' media-bubble';
 	if (isVideoBubble) className += ' media-bubble';
 	if (isAudioBubble) className += ' audio-bubble';
@@ -232,6 +257,8 @@ function buildBubble(opts) {
 		contentHtml = videoContent(text);
 	} else if (isAudioBubble) {
 		contentHtml = audioContent(text);
+	} else if (isCloudBubble) {
+		contentHtml = cloudFileContent(text);
 	} else if (msgType === 'file' || msgType === 'file_private') {
 		contentHtml = renderFileMessage(text, isMe);
 	} else {

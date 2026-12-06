@@ -73,6 +73,7 @@ import {
 } from './chat.js';
 
 import { setupVoiceRecorder } from './util.voice.js';
+import { initCloudHistory } from './util.cloudHistory.js';
 
 // 输入区：引用条与 @ 提醒
 import {
@@ -357,6 +358,30 @@ window.addEventListener('DOMContentLoaded', () => {
 		onSend: (message) => {
 			const rd = roomsData[activeRoomIndex];
 			if (!rd || !rd.chat) return;
+			// K-Vault 云文件：消息里只带链接、文件名和大小
+			if (message && message.type === 'cloud_file') {
+				const payload = { ...message.data, userName: rd.myUserName || '' };
+				if (rd.privateChatTargetId) {
+					const target = rd.chat.channel[rd.privateChatTargetId];
+					if (!target || !target.shared) {
+						addSystemMsg(`${t('system.private_file_failed', 'Cannot send private file to')} ${rd.privateChatTargetName}.`);
+						return;
+					}
+					if (!rd.chat.sendDirectMessage(rd.privateChatTargetId, 'cloud_file_private', payload)) {
+						notifySendFailed();
+						return;
+					}
+					addMsg(payload, false, 'cloud_file_private', null, { pt: rd.privateChatTargetId });
+				} else {
+					if (!rd.chat.sendChannelMessage('cloud_file', payload)) {
+						notifySendFailed();
+						return;
+					}
+					addMsg(payload, false, 'cloud_file');
+				}
+				return;
+			}
+
 			// 图片 / 视频 / 动图：内联发送，气泡里直接能看
 			// Images, videos and GIFs are sent inline and playable in the bubble
 			if (message && message.inline) {

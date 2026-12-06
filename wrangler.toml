@@ -22,3 +22,12 @@ new_sqlite_classes = ["ChatRoom"]
 # 每日校准 Cloudflare 账单里的 Realtime 用量（未配置 CF_API_TOKEN 时自动跳过）
 [triggers]
 crons = ["17 3 * * *"]
+
+# 云端聊天记录（可选，D1）
+# 先执行：wrangler d1 create nodecrypt-history
+# 再执行：wrangler d1 execute nodecrypt-history --remote --file=worker/history.sql
+# 然后把 database_id 填进来并取消注释：
+# [[d1_databases]]
+# binding = "HISTORY_DB"
+# database_name = "nodecrypt-history"
+# database_id = "<your-database-id>"

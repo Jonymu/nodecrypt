@@ -36,6 +36,7 @@
 - 测试：`npm test` 12 个用例（v2 AEAD 5 + SPAKE2 7，RFC 向量全过）；只覆盖原语，未接入协议。
 - 依赖：仅 `elliptic` 有 low 告警（无修复）；`dompurify`/`ws`/`bn.js` 已升级。
 - 滥用防护：SFU 会话创建 10 次/分钟/IP；SFU 月度流量预算（估算 + 可选账单校准，默认 1000 GB，`SFU_MONTHLY_LIMIT_GB`，`GET /api/sfu/usage`）；`/api/unfurl` 30 次/分钟/IP（单 isolate）。
+- 存储：附件可经 Worker 代理存 K-Vault（明文）；聊天记录可加密存 D1（可选，需绑定 `HISTORY_DB`）。
 - `docs/security/ZERO-KNOWLEDGE.md` 已归档，不代表路线图。
 
 ## 关键决策（压缩）

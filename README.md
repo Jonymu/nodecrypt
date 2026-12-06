@@ -67,6 +67,9 @@ Worker 变量用 `wrangler secret put NAME` 设置；不敏感的项也可写进
 | `SFU_MONTHLY_LIMIT_GB` | `1000` | SFU 月度 egress 预算；`0` / 负数 / 非数字 = 不限制 |
 | `CF_ACCOUNT_ID` / `CF_API_TOKEN` | 未设置 | 账单校准；token 只需 Billing Read，两个都设才启用 |
 | `CF_REALTIME_METRIC_MATCH` | `realtime` | 账单里匹配 Realtime 计费项的关键字 |
+| `KVAULT_URL` / `KVAULT_TOKEN` | 未设置 | K-Vault 地址与上传 token；缺一个则附件走 P2P |
+| `KVAULT_FOLDER` | `nodecrypt` | K-Vault 上传目录 |
+| `KVAULT_MAX_MB` | `25` | 单文件上传上限（MB） |
 
 - 每日校准 cron：`17 3 * * *`（UTC），见 `wrangler.toml`。
 - 超过预算后新 SFU 会话/订阅返回 503，前端回退 mesh；已有通话不中断。
@@ -80,6 +83,19 @@ Worker 变量用 `wrangler secret put NAME` 设置；不敏感的项也可写进
 | `nodecrypt_history_v1` | 空 | 本地记录，每房间 120 条 / 约 120KB / 最多 20 房间 |
 
 默认 ICE：`stun:stun.cloudflare.com:3478`、`stun:stun.l.google.com:19302`。
+
+## 📦 文件与历史
+
+- **文件**：配置 K-Vault 后，附件经 Worker 代理上传，聊天里发分享链接；文件按原样保存（明文），拿到链接即可访问。未配置时保持原来的 P2P 分片传输。
+- **聊天记录**：设置里可开启「云端备份聊天记录」，记录用房间密码派生的密钥加密后存入 D1；只在本机没有记录时自动恢复，避免覆盖本地较新的消息。
+
+云端历史需要先创建 D1 并绑定（可选，不绑定则功能关闭）：
+
+```bash
+wrangler d1 create nodecrypt-history
+wrangler d1 execute nodecrypt-history --remote --file=worker/history.sql
+# 把 database_id 填进 wrangler.toml 的 [[d1_databases]] 并取消注释
+```
 
 ## 📝 项目简介
 

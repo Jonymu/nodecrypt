@@ -91,6 +91,19 @@ function compactText(msg) {
 		if (text.length > MAX_TEXT_CHARS) return { text: text.slice(0, MAX_TEXT_CHARS) + '…', msgType: type };
 		return { text, msgType: type };
 	}
+	// K-Vault 云文件：链接很小，原样存下来
+	if (type.indexOf('cloud_file') === 0 && text && typeof text === 'object') {
+		return {
+			text: {
+				url: text.url,
+				download: text.download,
+				name: text.name,
+				size: text.size,
+				mime: text.mime
+			},
+			msgType: type
+		};
+	}
 	// 语音 / 音频：只留时长或文件名，音频数据本身太大
 	if (text && typeof text === 'object' && Array.isArray(text.audios) && text.audios.length) {
 		if (text.voice) {
@@ -222,6 +235,24 @@ export function saveRoomNow(rd) {
 	const all = readAll();
 	const key = recordKey(rd.roomName, rd.myUserName, rd.password);
 	all.rooms[key] = buildRecord(rd);
+	const ok = persist(all.rooms);
+	if (ok && typeof window !== 'undefined' && typeof window.__cloudHistorySave === 'function') {
+		try { window.__cloudHistorySave(rd); } catch (error) { /* ignore */ }
+	}
+	return ok;
+}
+
+// 云端备份用：导出/导入一条房间记录
+// Cloud backup: export/import one room record
+export function exportRecord(rd) {
+	return buildRecord(rd);
+}
+
+export function importRecord(record) {
+	if (!record || !record.name || !Array.isArray(record.messages)) return false;
+	const all = readAll();
+	const key = recordKey(record.name, record.userName, record.password);
+	all.rooms[key] = { ...record, updatedAt: record.updatedAt || Date.now() };
 	return persist(all.rooms);
 }
 

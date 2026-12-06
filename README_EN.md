@@ -67,6 +67,9 @@ Set Worker variables with `wrangler secret put NAME`; non-sensitive values can g
 | `SFU_MONTHLY_LIMIT_GB` | `1000` | Monthly SFU egress budget; `0` / negative / non-numeric = unlimited |
 | `CF_ACCOUNT_ID` / `CF_API_TOKEN` | unset | Billing reconciliation; the token needs Billing Read only |
 | `CF_REALTIME_METRIC_MATCH` | `realtime` | Keyword matching the Realtime billing metric |
+| `KVAULT_URL` / `KVAULT_TOKEN` | unset | K-Vault base URL and upload token; without them attachments stay P2P |
+| `KVAULT_FOLDER` | `nodecrypt` | K-Vault upload folder |
+| `KVAULT_MAX_MB` | `25` | Per-file upload limit (MB) |
 
 - Daily reconciliation cron: `17 3 * * *` (UTC), see `wrangler.toml`.
 - Over budget, new SFU sessions/subscriptions return 503 and clients fall back to mesh; ongoing calls continue.
@@ -80,6 +83,19 @@ Browser-local configuration:
 | `nodecrypt_history_v1` | empty | Local history, 120 messages / ~120KB per room / 20 rooms |
 
 Default ICE: `stun:stun.cloudflare.com:3478`, `stun:stun.l.google.com:19302`.
+
+## 📦 Files and history
+
+- **Files**: with K-Vault configured, attachments are uploaded through the Worker and sent as links; files are stored as-is (plaintext) and anyone with the link can open them. Without it, the original P2P chunked transfer is used.
+- **History**: enable "Cloud history backup" in settings; records are encrypted with a key derived from the room password and stored in D1. Restore only happens when local history is empty, so newer local messages are not overwritten.
+
+Cloud history needs a D1 database (optional; without it the feature stays off):
+
+```bash
+wrangler d1 create nodecrypt-history
+wrangler d1 execute nodecrypt-history --remote --file=worker/history.sql
+# put database_id into [[d1_databases]] in wrangler.toml and uncomment it
+```
 
 ## 📝 Project Introduction
 

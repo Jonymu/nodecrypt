@@ -188,6 +188,9 @@ const LANGUAGES = {
 			'system.private_file_failed': 'Cannot send private file to',
 			'system.user_not_connected': 'User might not be fully connected.',
 			'system.send_failed': 'Send failed: the content is too large or the connection is gone.',
+			'system.cloud_uploading': 'Uploading…',
+			'system.cloud_upload_failed': 'Cloud upload failed',
+			'system.cloud_file_too_large': 'File exceeds the cloud upload limit',
 
 			// Voice / video calls (WebRTC)
 			// 语音 / 视频通话（WebRTC）
@@ -436,6 +439,8 @@ const LANGUAGES = {
 			'settings.avatar_reset': '恢复默认',
 			'settings.link_preview': '链接预览',
 			'settings.link_preview_desc': '为消息里的链接抓取标题（该网址会发送到本站服务器）',
+			'settings.cloud_history': '云端备份聊天记录',
+			'settings.cloud_history_desc': '加密后存入 D1；本机记录为空时自动恢复',
 			'call.mic_off': '已静音',
 			'call.cam_off_short': '摄像头已关闭',
 			'ui.just_now': '刚刚',
@@ -513,6 +518,9 @@ const LANGUAGES = {
 			'system.private_file_failed': '无法发送私密文件给',
 			'system.user_not_connected': '用户可能未完全连接。',
 			'system.send_failed': '发送失败：内容太大或连接已断开。',
+			'system.cloud_uploading': '正在上传…',
+			'system.cloud_upload_failed': '云端上传失败',
+			'system.cloud_file_too_large': '文件超过云端上传上限',
 
 			// 语音 / 视频通话（WebRTC）
 			'call.audio_call': '语音通话',

@@ -61,6 +61,19 @@
 - Docker 基础镜像 `node:18-alpine`、`alpine:3.16` 已 EOL。
 - `ws` 仍为 7.x（已打补丁到 7.5.14），升 8.x 需确认 `message` 数据类型。
 
+### B11 · K-Vault 附件是明文
+
+- 位置：`worker/kvault.js`、`client/js/util.file.js`。
+- 现状：文件经 Worker 代理上传到 K-Vault，按原样保存；链接是公开分享链接。
+- 影响：K-Vault 侧和拿到链接的人都能看文件内容，附件不在端到端加密范围内。
+- 方案：若需要 E2EE 附件，改为客户端 AES-GCM 加密后再上传（未做）。
+
+### B12 · 云端历史的 id 由房间密码派生
+
+- 位置：`client/js/util.cloudHistory.js`。
+- 现状：PBKDF2(room + password + nickname) 派生记录 id 和加密密钥；服务端只存密文。
+- 影响：知道房间名和昵称的人可以离线猜密码；弱密码会被字典攻击。记录本身仍是密文。
+
 ## 已修复
 
 | 问题 | 修复 | 位置 |
@@ -72,3 +85,11 @@
 | ws 内存耗尽 DoS 告警 | 升到 7.5.14 | `server/package.json` |
 | bn.js 无限循环告警 | 锁文件升到 4.12.3 | `package-lock.json` |
 | 无构建 CI | 新增 `ci.yml`（非阻塞 audit） | `.github/workflows/ci.yml` |
+
+
+### B13 · K-Vault 上传经过 Worker
+
+- 位置：`worker/kvault.js`。
+- 现状：Worker 解析 multipart 后转发，单文件默认上限 25MB，按 IP 30 次/分钟。
+- 影响：受 Workers 请求体与 CPU 限制，免费套餐上传大文件可能失败；失败会返回 413/502，客户端提示。
+- 方案：如遇限制，改为浏览器直传 K-Vault（需要 CORS 与前端持有受限 token），或调低 `KVAULT_MAX_MB`。

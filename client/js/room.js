@@ -237,6 +237,15 @@ function finishJoin(idx, ok, errorText) {
 		document.body.classList.remove('login-page');
 		if (btn) btn.innerText = t('ui.enter', '确定');
 		addSystemMsg(t('system.secured', 'connection secured'), false, null, true);
+		// 本机没有记录时，从云端恢复一份
+		if (typeof window.__cloudHistoryRestore === 'function') {
+			window.__cloudHistoryRestore(rd).then((restored) => {
+				if (restored && activeRoomIndex === idx) {
+					renderChatArea();
+					updateChatInputStyle();
+				}
+			}).catch(() => {});
+		}
 		// 告诉房间里的人：我真的进来了（他们据此显示“进入房间”）
 		try {
 			// 载荷不能是空字符串（加密层会当成无效消息丢掉）

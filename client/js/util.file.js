@@ -2,6 +2,8 @@
 // 导入必要的模块
 import { deflate, inflate } from 'fflate';
 import { showFileUploadModal } from './util.fileUpload.js';
+import { kvaultStatus, uploadToKvault } from './util.kvault.js';
+import { showToast } from './util.toast.js';
 import { t } from './util.i18n.js';
 import {
 	splitMediaFiles,
@@ -385,6 +387,36 @@ export function setupFileSend({
 // 处理文件上传
 async function handleFilesUpload(files, onSend) {
 	if (!files || files.length === 0) return;
+
+	// 配置了 K-Vault 时，所有文件都走云端（明文保存，见 README）
+	const cloud = await kvaultStatus();
+	if (cloud.enabled) {
+		if (files.some((file) => file.size > cloud.maxBytes)) {
+			showToast(t('system.cloud_file_too_large', 'File exceeds the cloud upload limit'));
+			return;
+		}
+		showToast(t('system.cloud_uploading', 'Uploading…'), 'info');
+		const uploaded = [];
+		try {
+			for (const file of files) uploaded.push(await uploadToKvault(file));
+		} catch (error) {
+			showToast(t('system.cloud_upload_failed', 'Cloud upload failed'));
+			return;
+		}
+		for (const info of uploaded) {
+			onSend({
+				type: 'cloud_file',
+				data: {
+					url: info.url,
+					download: info.download || info.url,
+					name: info.name,
+					size: info.size,
+					mime: info.mime || ''
+				}
+			});
+		}
+		return;
+	}
 
 	// 图片 / 小视频 / 动图直接发成内联消息，点开就能看
 	// Images, small videos and GIFs go inline so they are viewable right away

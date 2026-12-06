@@ -3614,3 +3614,9 @@ h2{
 .pwd-dice {
 	right: 8px;
 }
+
+
+/* K-Vault cloud attachments */
+.cloud-file { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 13px; }
+.cloud-file a { color: inherit; text-decoration: underline; word-break: break-all; }
+.cloud-file-size { opacity: .65; }

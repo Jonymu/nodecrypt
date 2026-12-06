@@ -30,7 +30,8 @@ const DEFAULT_SETTINGS = {
 	notify: false,
 	sound: false,
 	theme: 'theme1',
-	linkPreview: true
+	linkPreview: true,
+	cloudHistory: false
 	// 注意：我们不设置默认语言，让系统自动检测浏览器语言
 	// Note: We don't set a default language, let the system auto-detect browser language
 };
@@ -58,14 +59,16 @@ function saveSettings(settings) {
 		sound,
 		theme,
 		language,
-		linkPreview
+		linkPreview,
+		cloudHistory
 	} = settings;
 	localStorage.setItem('settings', JSON.stringify({
 		notify,
 		sound,
 		theme,
 		language,
-		linkPreview: linkPreview !== false
+		linkPreview: linkPreview !== false,
+		cloudHistory: cloudHistory === true
 	}))
 }
 
@@ -149,6 +152,16 @@ function setupSettingsPanel() {
 					<span class="slider"></span>
 				</label>
 			</div>
+			<div class="settings-item">
+				<div class="settings-item-label">
+					<div>${t('settings.cloud_history', '云端备份聊天记录')}</div>
+					<div class="settings-item-sub">${t('settings.cloud_history_desc', '加密后存入 D1；本机记录为空时自动恢复')}</div>
+				</div>
+				<label class="switch">
+					<input type="checkbox" id="settings-cloud-history" ${settings.cloudHistory === true ? 'checked' : ''}>
+					<span class="slider"></span>
+				</label>
+			</div>
 		</div>
 
 				<div class="settings-section">
@@ -184,6 +197,18 @@ function setupSettingsPanel() {
 		previewToggle.addEventListener('change', () => {
 			settings.linkPreview = previewToggle.checked;
 			saveSettings(settings);
+		});
+	}
+	const cloudHistoryToggle = $('#settings-cloud-history', settingsContent);
+	if (cloudHistoryToggle) {
+		cloudHistoryToggle.addEventListener('change', () => {
+			settings.cloudHistory = cloudHistoryToggle.checked;
+			saveSettings(settings);
+			if (settings.cloudHistory && Array.isArray(window.__nodecryptRooms)) {
+				window.__nodecryptRooms.forEach((rd) => {
+					if (typeof window.__cloudHistorySave === 'function') window.__cloudHistorySave(rd);
+				});
+			}
 		});
 	}
 	

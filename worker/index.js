@@ -3,6 +3,8 @@ import { handleSfu } from './sfu.js';
 import { handleUnfurl } from './unfurl.js';
 import { trackKind, monthlyLimitBytes, monthOf, bytesForMs, liveBytes, settleExpired } from './sfu-budget.mjs';
 import { monthRange, realtimeBytes } from './sfu-billing.mjs';
+import { kvaultStatus, handleKvaultUpload } from './kvault.js';
+import { historyStatus, handleHistory } from './history.js';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -158,6 +160,23 @@ export default {
     // 链接预览：抓取目标网页的 OpenGraph 信息
     if (url.pathname === '/api/unfurl') {
       return handleUnfurl(request);
+    }
+
+    // 云端聊天记录（D1）：客户端加密后存取
+    if (url.pathname === '/api/history/status') {
+      return jsonResponse(historyStatus(env));
+    }
+    if (url.pathname === '/api/history') {
+      return handleHistory(request, env);
+    }
+
+    // K-Vault 文件上传：token 只在 Worker，文件按原样保存
+    if (url.pathname === '/api/kvault/status') {
+      return jsonResponse(kvaultStatus(env));
+    }
+    if (url.pathname === '/api/kvault/upload') {
+      if (request.method !== 'POST') return jsonResponse({ error: 'method not allowed' }, 405);
+      return handleKvaultUpload(request, env);
     }
 
     // SFU 代理：只转发 SFU 控制面（SDP/会话），媒体不经过 Worker
