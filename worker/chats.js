@@ -1,0 +1,301 @@
+// 会话、群与消息 / Chats, groups and messages
+//
+// 默认云消息：明文存 D1，成员按 chat_members 鉴权。1:1 Secret Chat 不经过
+// 这里——它不存服务端记录，由客户端单独实现（P3）。
+
+const MESSAGE_MAX = 4000;
+const TITLE_MAX = 64;
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT = 120;
+const sendHits = new Map();
+
+function json(data, status = 200) {
+	return new Response(JSON.stringify(data), {
+		status,
+		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+	});
+}
+
+export function normalizeTitle(value) {
+	const title = String(value || '').trim();
+	if (title.length < 1 || title.length > TITLE_MAX) return null;
+	return title;
+}
+
+export function normalizeBody(value) {
+	if (typeof value !== 'string') return null;
+	const body = value.trim();
+	if (!body || body.length > MESSAGE_MAX) return null;
+	return body;
+}
+
+export function clampLimit(value, fallback = 50, max = 100) {
+	const limit = Number(value);
+	if (!Number.isFinite(limit) || limit <= 0) return fallback;
+	return Math.min(Math.floor(limit), max);
+}
+
+function allowSend(ip) {
+	const now = Date.now();
+	if (sendHits.size > 1000) sendHits.clear();
+	const bucket = sendHits.get(ip);
+	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
+		sendHits.set(ip, { start: now, count: 1 });
+		return true;
+	}
+	if (bucket.count >= RATE_LIMIT) return false;
+	bucket.count += 1;
+	return true;
+}
+
+async function membership(env, chatId, userId) {
+	return env.DB.prepare('SELECT role FROM chat_members WHERE chat_id = ? AND user_id = ?')
+		.bind(chatId, userId).first();
+}
+
+async function peerOf(env, chatId, userId) {
+	return env.DB.prepare(
+		'SELECT u.id AS id, u.username AS username FROM chat_members cm ' +
+		'JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? AND cm.user_id <> ? LIMIT 1'
+	).bind(chatId, userId).first();
+}
+
+async function chatSummary(env, chatId, userId) {
+	const chat = await env.DB.prepare(
+		'SELECT id, type, title, created_at FROM chats WHERE id = ?'
+	).bind(chatId).first();
+	if (!chat) return null;
+	const last = await env.DB.prepare(
+		'SELECT body, created_at FROM messages WHERE chat_id = ? AND deleted = 0 ' +
+		'ORDER BY created_at DESC LIMIT 1'
+	).bind(chatId).first();
+	const peer = chat.type === 'direct' ? await peerOf(env, chatId, userId) : null;
+	return {
+		id: chat.id,
+		type: chat.type,
+		title: chat.type === 'direct' ? (peer && peer.username) || 'Direct chat' : chat.title,
+		peer,
+		createdAt: chat.created_at,
+		lastMessage: last ? { body: String(last.body || '').slice(0, 120), createdAt: last.created_at } : null
+	};
+}
+
+async function createDirect(env, user, peerId) {
+	if (!peerId || peerId === user.id) return { error: 'bad peer', status: 400 };
+	const peer = await env.DB.prepare('SELECT id, username FROM users WHERE id = ?').bind(peerId).first();
+	if (!peer) return { error: 'user not found', status: 404 };
+	const existing = await env.DB.prepare(
+		'SELECT c.id FROM chats c ' +
+		'JOIN chat_members a ON a.chat_id = c.id AND a.user_id = ? ' +
+		'JOIN chat_members b ON b.chat_id = c.id AND b.user_id = ? ' +
+		"WHERE c.type = 'direct' LIMIT 1"
+	).bind(user.id, peerId).first();
+	if (existing) {
+		return { chat: await chatSummary(env, existing.id, user.id), status: 200 };
+	}
+	const id = crypto.randomUUID();
+	const now = Date.now();
+	await env.DB.batch([
+		env.DB.prepare('INSERT INTO chats (id, type, title, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind(id, 'direct', '', user.id, now),
+		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
+			.bind(id, user.id, 'member', now),
+		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
+			.bind(id, peerId, 'member', now)
+	]);
+	return { chat: await chatSummary(env, id, user.id), status: 201 };
+}
+
+async function createGroup(env, user, body) {
+	const title = normalizeTitle(body && body.title);
+	if (!title) return { error: 'title must be 1-64 characters', status: 400 };
+	const requested = Array.isArray(body.member_ids) ? body.member_ids.map(String) : [];
+	const ids = Array.from(new Set(requested.filter((id) => id && id !== user.id))).slice(0, 50);
+	for (const id of ids) {
+		const exists = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first();
+		if (!exists) return { error: 'member not found', status: 404 };
+	}
+	const chatId = crypto.randomUUID();
+	const now = Date.now();
+	const statements = [
+		env.DB.prepare('INSERT INTO chats (id, type, title, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind(chatId, 'group', title, user.id, now),
+		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
+			.bind(chatId, user.id, 'owner', now)
+	];
+	for (const id of ids) {
+		statements.push(
+			env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
+				.bind(chatId, id, 'member', now)
+		);
+	}
+	await env.DB.batch(statements);
+	return { chat: await chatSummary(env, chatId, user.id), status: 201 };
+}
+
+async function listChats(env, user) {
+	const rows = await env.DB.prepare(
+		'SELECT c.id, c.type, c.title, c.created_at, ' +
+		'(SELECT created_at FROM messages m WHERE m.chat_id = c.id AND m.deleted = 0 ORDER BY m.created_at DESC LIMIT 1) AS last_at ' +
+		'FROM chats c JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ? ' +
+		'ORDER BY COALESCE(last_at, c.created_at) DESC LIMIT 100'
+	).bind(user.id).all();
+	const chats = [];
+	for (const row of rows.results || []) {
+		const summary = await chatSummary(env, row.id, user.id);
+		if (summary) chats.push(summary);
+	}
+	return chats;
+}
+
+async function listMessages(env, chatId, before, limit) {
+	const rows = await env.DB.prepare(
+		'SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.username AS sender_name ' +
+		'FROM messages m JOIN users u ON u.id = m.sender_id ' +
+		'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
+		'ORDER BY m.created_at DESC LIMIT ?'
+	).bind(chatId, before, limit).all();
+	const messages = (rows.results || []).slice().reverse().map((row) => ({
+		id: row.id,
+		chatId: row.chat_id,
+		senderId: row.sender_id,
+		senderName: row.sender_name,
+		kind: row.kind,
+		body: row.body,
+		createdAt: row.created_at
+	}));
+	return messages;
+}
+
+async function sendMessage(env, chatId, user, body, request) {
+	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+	if (!allowSend(ip)) return { error: 'too many messages, slow down', status: 429 };
+	const text = normalizeBody(body && body.body);
+	if (!text) return { error: 'body must be 1-' + MESSAGE_MAX + ' characters', status: 400 };
+	const id = crypto.randomUUID();
+	const now = Date.now();
+	await env.DB.prepare(
+		'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+	).bind(id, chatId, user.id, 'text', text, now).run();
+	return { message: { id, chatId, senderId: user.id, senderName: user.username, kind: 'text', body: text, createdAt: now }, status: 201 };
+}
+
+async function chatDetail(env, chatId, user) {
+	const chat = await env.DB.prepare('SELECT id, type, title, created_by, created_at FROM chats WHERE id = ?')
+		.bind(chatId).first();
+	if (!chat) return null;
+	const rows = await env.DB.prepare(
+		'SELECT u.id AS id, u.username AS username, cm.role AS role, cm.joined_at AS joinedAt ' +
+		'FROM chat_members cm JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? ORDER BY cm.joined_at'
+	).bind(chatId).all();
+	const members = rows.results || [];
+	const peer = chat.type === 'direct' ? members.find((member) => member.id !== user.id) || null : null;
+	return {
+		id: chat.id,
+		type: chat.type,
+		title: chat.type === 'direct' ? (peer && peer.username) || 'Direct chat' : chat.title,
+		createdBy: chat.created_by,
+		createdAt: chat.created_at,
+		peer,
+		members
+	};
+}
+
+export async function handleChats(request, env, url, user) {
+	if (!env.DB) return json({ error: 'accounts are not configured' }, 503);
+	try {
+		const parts = url.pathname.split('/').filter(Boolean); // api/chats/...
+		const chatId = parts[2] || '';
+
+		if (parts.length === 2) {
+			if (request.method === 'GET') return json({ chats: await listChats(env, user) });
+			if (request.method === 'POST') {
+				const body = await request.json().catch(() => null);
+				if (!body) return json({ error: 'bad body' }, 400);
+				const result = body.type === 'group'
+					? await createGroup(env, user, body)
+					: await createDirect(env, user, String(body.user_id || ''));
+				if (result.error) return json({ error: result.error }, result.status);
+				return json({ chat: result.chat }, result.status);
+			}
+			return json({ error: 'method not allowed' }, 405);
+		}
+
+		if (parts.length === 3) {
+			const member = await membership(env, chatId, user.id);
+			if (!member) return json({ error: 'not a member' }, 403);
+			if (request.method === 'GET') {
+				const chat = await chatDetail(env, chatId, user);
+				return chat ? json({ chat }) : json({ error: 'not found' }, 404);
+			}
+			if (request.method === 'PATCH') {
+				if (member.role !== 'owner' && member.role !== 'admin') return json({ error: 'forbidden' }, 403);
+				const body = await request.json().catch(() => null);
+				const title = normalizeTitle(body && body.title);
+				if (!title) return json({ error: 'title must be 1-64 characters' }, 400);
+				await env.DB.prepare("UPDATE chats SET title = ? WHERE id = ? AND type = 'group'").bind(title, chatId).run();
+				return json({ ok: true });
+			}
+			return json({ error: 'method not allowed' }, 405);
+		}
+
+		if (parts.length === 4 && parts[3] === 'messages') {
+			const member = await membership(env, chatId, user.id);
+			if (!member) return json({ error: 'not a member' }, 403);
+			if (request.method === 'GET') {
+				const before = Number(url.searchParams.get('before')) || Date.now() + 1;
+				const limit = clampLimit(url.searchParams.get('limit'));
+				const messages = await listMessages(env, chatId, before, limit);
+				return json({ messages, hasMore: messages.length === limit });
+			}
+			if (request.method === 'POST') {
+				const body = await request.json().catch(() => null);
+				const result = await sendMessage(env, chatId, user, body, request);
+				if (result.error) return json({ error: result.error }, result.status);
+				return json({ message: result.message }, result.status);
+			}
+			return json({ error: 'method not allowed' }, 405);
+		}
+
+		if (parts.length === 4 && parts[3] === 'members') {
+			if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+			const member = await membership(env, chatId, user.id);
+			if (!member || (member.role !== 'owner' && member.role !== 'admin')) {
+				return json({ error: 'forbidden' }, 403);
+			}
+			const body = await request.json().catch(() => null);
+			const target = String(body && body.user_id || '');
+			if (!target) return json({ error: 'missing user_id' }, 400);
+			const exists = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(target).first();
+			if (!exists) return json({ error: 'user not found' }, 404);
+			await env.DB.prepare(
+				'INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+			).bind(chatId, target, 'member', Date.now()).run();
+			return json({ ok: true });
+		}
+
+		if (parts.length === 5 && parts[3] === 'members') {
+			if (request.method !== 'DELETE') return json({ error: 'method not allowed' }, 405);
+			const member = await membership(env, chatId, user.id);
+			if (!member) return json({ error: 'not a member' }, 403);
+			const target = parts[4];
+			if (target === user.id && member.role === 'owner') {
+				return json({ error: 'owner cannot leave the group' }, 400);
+			}
+			if (target !== user.id && member.role !== 'owner' && member.role !== 'admin') {
+				return json({ error: 'forbidden' }, 403);
+			}
+			const targetMember = await membership(env, chatId, target);
+			if (targetMember && targetMember.role === 'owner' && target !== user.id) {
+				return json({ error: 'cannot remove the owner' }, 403);
+			}
+			await env.DB.prepare('DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?').bind(chatId, target).run();
+			return json({ ok: true });
+		}
+
+		return json({ error: 'not found' }, 404);
+	} catch (error) {
+		console.error('[chats]', error && (error.stack || error.message));
+		return json({ error: 'server error' }, 500);
+	}
+}

@@ -5,7 +5,8 @@ import { trackKind, monthlyLimitBytes, monthOf, bytesForMs, liveBytes, settleExp
 import { monthRange, realtimeBytes } from './sfu-billing.mjs';
 import { kvaultStatus, handleKvaultUpload } from './kvault.js';
 import { historyStatus, handleHistory } from './history.js';
-import { handleAuth } from './auth.js';
+import { handleAuth, requireUser } from './auth.js';
+import { handleChats } from './chats.js';
 
 const MAX_PUBLIC_ROOMS = 200;
 const PUBLIC_ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -166,6 +167,13 @@ export default {
     // 账号：注册 / 登录 / 会话
     if (url.pathname.startsWith('/api/auth/')) {
       return handleAuth(request, env, url);
+    }
+
+    // 会话 / 群 / 消息（需要登录）
+    if (url.pathname === '/api/chats' || url.pathname.startsWith('/api/chats/')) {
+      const user = await requireUser(request, env);
+      if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
+      return handleChats(request, env, url, user);
     }
 
     // 云端聊天记录（D1）：客户端加密后存取
