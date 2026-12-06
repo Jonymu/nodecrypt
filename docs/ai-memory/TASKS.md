@@ -13,7 +13,7 @@
 | A5 | 1:1 Secret Chat（E2EE、内存 only） | DONE |
 | A6 | 删除旧房间前端与 `/room` | DONE |
 | A7 | 旧后端房间接口/DO 逻辑清理（rooms/sfu/kvault/history） | TODO |
-| A8 | 普通消息接 DO 实时推送（替代 3 秒轮询） | TODO |
+| A8 | 普通消息接 DO 实时推送（替代 3 秒轮询） | DONE（`/api/chat/ws` + DO push，15s 轮询兜底） |
 | A9 | 文件/图片（K-Vault 或 D1 之外的对象存储） | TODO |
 | A10 | 语音/视频通话（P2P/SFU） | TODO |
 | A11 | 账号安全：改密码、会话管理、登录限流细化 | TODO |

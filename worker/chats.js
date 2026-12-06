@@ -1,4 +1,6 @@
 // 会话、群与消息 / Chats, groups and messages
+
+import { pushToChatMembers } from './push.js';
 //
 // 默认云消息：明文存 D1，成员按 chat_members 鉴权。1:1 Secret Chat 不经过
 // 这里——它不存服务端记录，由客户端单独实现（P3）。
@@ -109,6 +111,7 @@ async function createDirect(env, user, body) {
 		env.DB.prepare('INSERT INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
 			.bind(id, peer.id, 'member', now)
 	]);
+	await pushToChatMembers(env, id, { type: 'update', chatId: id });
 	return { chat: await chatSummary(env, id, user.id), status: 201 };
 }
 
@@ -145,6 +148,7 @@ async function createGroup(env, user, body) {
 		);
 	}
 	await env.DB.batch(statements);
+	await pushToChatMembers(env, chatId, { type: 'update', chatId });
 	return { chat: await chatSummary(env, chatId, user.id), status: 201 };
 }
 
@@ -202,7 +206,12 @@ async function sendMessage(env, chatId, user, body, request) {
 	await env.DB.prepare(
 		'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
 	).bind(id, chatId, user.id, 'text', text, now).run();
-	return { message: { id, chatId, senderId: user.id, senderName: user.display_name, senderHandle: user.handle, kind: 'text', body: text, createdAt: now }, status: 201 };
+	const message = {
+		id, chatId, senderId: user.id, senderName: user.display_name,
+		senderHandle: user.handle, kind: 'text', body: text, createdAt: now
+	};
+	await pushToChatMembers(env, chatId, { type: 'message', chatId, message });
+	return { message, status: 201 };
 }
 
 async function chatDetail(env, chatId, user) {
@@ -259,6 +268,7 @@ export async function handleChats(request, env, url, user) {
 				const title = normalizeTitle(body && body.title);
 				if (!title) return json({ error: 'title must be 1-64 characters' }, 400);
 				await env.DB.prepare("UPDATE chats SET title = ? WHERE id = ? AND type = 'group'").bind(title, chatId).run();
+				await pushToChatMembers(env, chatId, { type: 'update', chatId });
 				return json({ ok: true });
 			}
 			return json({ error: 'method not allowed' }, 405);
@@ -297,6 +307,7 @@ export async function handleChats(request, env, url, user) {
 			await env.DB.prepare(
 				'INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
 			).bind(chatId, target, 'member', Date.now()).run();
+			await pushToChatMembers(env, chatId, { type: 'update', chatId });
 			return json({ ok: true });
 		}
 
@@ -316,6 +327,7 @@ export async function handleChats(request, env, url, user) {
 				return json({ error: 'cannot remove the owner' }, 403);
 			}
 			await env.DB.prepare('DELETE FROM chat_members WHERE chat_id = ? AND user_id = ?').bind(chatId, target).run();
+			await pushToChatMembers(env, chatId, { type: 'update', chatId });
 			return json({ ok: true });
 		}
 

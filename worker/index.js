@@ -230,6 +230,7 @@ export class ChatRoom {  constructor(state, env) {
     this.clients = {};
     this.channels = {};
     this.secretSockets = {};
+    this.chatSockets = {};
     this.sfuReady = null;
     this.sfuUsage = null;
     this.sfuLive = null;
@@ -604,6 +605,42 @@ export class ChatRoom {  constructor(state, env) {
     return jsonResponse({ ok: true, ...snapshot, limitBytes: limitBytes || null });
   }
 
+  // 普通消息实时推送：每个用户可以有多个在线 socket
+  handleChatSession(connection, uid) {
+    connection.accept();
+    if (!this.chatSockets[uid]) this.chatSockets[uid] = new Set();
+    this.chatSockets[uid].add(connection);
+    connection.addEventListener('message', (event) => {
+      if (event.data === 'ping') {
+        try { connection.send('pong'); } catch (error) { /* ignore */ }
+      }
+    });
+    connection.addEventListener('close', () => {
+      const set = this.chatSockets[uid];
+      if (set) {
+        set.delete(connection);
+        if (!set.size) delete this.chatSockets[uid];
+      }
+    });
+  }
+
+  async handlePush(request) {
+    const body = await request.json().catch(() => null);
+    if (!body || !Array.isArray(body.userIds) || !isObject(body.payload)) {
+      return jsonResponse({ error: 'bad body' }, 400);
+    }
+    const payload = JSON.stringify(body.payload);
+    let sent = 0;
+    for (const uid of body.userIds) {
+      const set = this.chatSockets[String(uid)];
+      if (!set) continue;
+      for (const connection of set) {
+        try { connection.send(payload); sent += 1; } catch (error) { /* ignore */ }
+      }
+    }
+    return jsonResponse({ ok: true, sent });
+  }
+
   // Secret Chat 转发：只做在线转发，不落库、不持久化
   // Secret Chat relay: online forwarding only, nothing is stored
   handleSecretSession(connection, uid, handle, name) {
@@ -655,6 +692,15 @@ export class ChatRoom {  constructor(state, env) {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    if (url.pathname === '/api/chat/ws') {
+      const user = await requireUser(request, this.env);
+      if (!user) return new Response('unauthorized', { status: 401 });
+      const webSocketPair = new WebSocketPair();
+      const [client, server] = Object.values(webSocketPair);
+      this.handleChatSession(server, user.id);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     // Check for WebSocket upgrade
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
@@ -668,6 +714,9 @@ export class ChatRoom {  constructor(state, env) {
       }
       if (url.pathname === '/internal/sfu-billing') {
         return this.handleSfuBilling(request);
+      }
+      if (url.pathname === '/internal/push') {
+        return this.handlePush(request);
       }
       // 非 WebSocket 请求：公开房间目录的 HTTP 接口
       return this.handleApi(request);

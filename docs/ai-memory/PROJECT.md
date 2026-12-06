@@ -31,6 +31,7 @@
 - 线上 `/` 为账号模式；旧 `/room` 已移除。
 - D1 `nodecrypt` 已绑定；注册/登录、按 ID 搜索、1:1、群、消息分页已用真实请求验证。
 - Secret Chat 已用两个真实账号 + WebSocket 跑通 offer/answer 和加密消息；发送后 D1 `messages` 计数为 0。
+- 普通消息实时推送已用两个真实账号验证：建会话/发消息后，对方 socket 立即收到 `update` 和 `message`。
 - 测试：33/33（账号、会话、Secret 加密、旧 v2 原语）；CI / Cloudflare / Docker 构建通过。
 
 ## 关键决策
@@ -39,7 +40,7 @@
 - 默认消息明文存 D1；只有 Secret Chat 是 E2EE。
 - Secret Chat **不存服务端、不存本机**（内存 only），要求双方在线。
 - Secret Chat 用 P-256 ECDH + HKDF-SHA256 + AES-256-GCM；指纹可人工比对。
-- 普通消息用 3 秒轮询，暂未接 DO 实时推送。
+- 普通消息在线时走 `/api/chat/ws` 实时推送；断线用 15 秒 HTTP 轮询兜底。
 - 房间模式前端已删；旧后端待清理。
 
 ## 工作流

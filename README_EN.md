@@ -8,7 +8,7 @@
 
 - **Accounts**: unique ID (3–32 letters/numbers/underscores) + free-form display name + password. Names may repeat; the ID is used for login, search and adding people.
 - **1:1 and group chats**: group names may repeat and are distinguished by an internal `chat_id`; members are added by ID.
-- **Messages**: plaintext in D1 by default, paginated history, 3-second polling.
+- **Messages**: plaintext in D1 by default, paginated history; realtime WebSocket push while online, with HTTP polling as a fallback.
 - **Secret Chat**: 1:1 E2EE (P-256 ECDH + AES-256-GCM). **Neither the server nor the device stores messages**; they disappear on refresh/exit. Both sides must be online.
 - **No phone number or email**: only ID, display name and password hash are stored.
 
@@ -77,7 +77,7 @@ Based on [shuaiplus/nodecrypt](https://github.com/shuaiplus/nodecrypt), maintain
 
 - Messages are plaintext by default; group chats have no E2EE.
 - No file/image upload, voice/video calls (the old room UI is removed; K-Vault/SFU backend code remains but is not wired to the account UI).
-- No account recovery, contacts, read receipts; polling is not realtime push.
+- No account recovery, contacts or read receipts; a 15-second HTTP poll remains as a fallback when the realtime socket drops.
 - The old room frontend is deleted; legacy backend endpoints/DO logic still need cleanup.
 
 ## 📄 License

@@ -4,6 +4,7 @@
 
 import * as api from './api.js';
 import { initSecret, closeSecret, getSecretSessions, startSecret, sendSecretMessage } from './secret.js';
+import { initChatSocket, closeChatSocket } from './chatSocket.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -93,6 +94,7 @@ function showApp() {
 	els.meName.textContent = state.me.display_name || state.me.handle;
 	els.meId.textContent = '@' + state.me.handle;
 	initSecret();
+	initChatSocket();
 }
 
 function formatTime(ts) {
@@ -190,6 +192,14 @@ function appendMessage(message, scroll = true) {
 	if (scroll) els.messages.scrollTop = els.messages.scrollHeight;
 }
 
+function pushMessage(message, scroll = true) {
+	if (!message || state.messages.some((item) => item.id === message.id)) return false;
+	state.messages.push(message);
+	state.lastAt = Math.max(state.lastAt, message.createdAt || 0);
+	appendMessage(message, scroll);
+	return true;
+}
+
 function renderMessages() {
 	els.messages.innerHTML = '';
 	for (const message of state.messages) appendMessage(message, false);
@@ -205,8 +215,9 @@ function stopPolling() {
 
 function startPolling() {
 	stopPolling();
-	state.chatTimer = setInterval(loadChats, 10000);
-	state.messageTimer = setInterval(pollMessages, 3000);
+	// 实时推送为主，HTTP 轮询只做兜底
+	state.chatTimer = setInterval(loadChats, 15000);
+	state.messageTimer = setInterval(pollMessages, 15000);
 }
 
 async function pollMessages() {
@@ -215,13 +226,7 @@ async function pollMessages() {
 	try {
 		const data = await api.messages(state.active.id, { after: state.lastAt, limit: 100 });
 		const list = data.messages || [];
-		if (list.length) {
-			for (const message of list) {
-				state.messages.push(message);
-				appendMessage(message);
-				state.lastAt = Math.max(state.lastAt, message.createdAt);
-			}
-		}
+		for (const message of list) pushMessage(message);
 	} catch (error) {
 		console.warn('[account] poll failed', error);
 	} finally {
@@ -335,9 +340,7 @@ async function sendCurrent() {
 	els.input.style.height = '';
 	try {
 		const data = await api.sendMessage(state.active.id, body);
-		state.messages.push(data.message);
-		state.lastAt = Math.max(state.lastAt, data.message.createdAt);
-		appendMessage(data.message);
+		pushMessage(data.message);
 		loadChats();
 	} catch (error) {
 		console.warn('[account] send failed', error);
@@ -513,7 +516,7 @@ function bindEvents() {
 	});
 
 	$('#logout').addEventListener('click', async () => {
-		try { closeSecret(); await api.logout(); } catch (error) { /* ignore */ }
+		try { closeSecret(); closeChatSocket(); await api.logout(); } catch (error) { /* ignore */ }
 		location.href = '/';
 	});
 
@@ -556,6 +559,25 @@ function bindEvents() {
 	});
 	els.back.addEventListener('click', closeChat);
 }
+
+window.addEventListener('chat:event', (event) => {
+	const data = event.detail;
+	if (!data) return;
+	if (data.type === 'message' && data.message) {
+		if (state.active && !state.activeSecret && state.active.id === data.message.chatId) {
+			pushMessage(data.message);
+		}
+		loadChats();
+		return;
+	}
+	if (data.type === 'update') loadChats();
+});
+
+window.addEventListener('chat:status', (event) => {
+	if (!event.detail || !event.detail.connected) return;
+	loadChats();
+	if (state.active && !state.activeSecret) pollMessages();
+});
 
 window.addEventListener('secret:session', (event) => {
 	const session = event.detail && event.detail.session;
