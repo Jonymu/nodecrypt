@@ -101,23 +101,24 @@ export const decryptMessage = (message, key) => {
 
 };
 
-export const logEvent = (source, message, level) => {
-  if (
-    level !== 'debug' ||
-    true // config.debug would go here
-  ) {
+// 生产环境默认不输出 debug：否则每条连接、每个密文帧都会写进 Worker 日志
+// Debug output stays off in production, otherwise every frame is logged
+const LOG_DEBUG = false;
 
-    const date = new Date(),
-      dateString = date.getFullYear() + '-' +
-      ('0' + (date.getMonth() + 1)).slice(-2) + '-' +
-      ('0' + date.getDate()).slice(-2) + ' ' +
-      ('0' + date.getHours()).slice(-2) + ':' +
-      ('0' + date.getMinutes()).slice(-2) + ':' +
-      ('0' + date.getSeconds()).slice(-2);
-
-    console.log('[' + dateString + ']', (level ? level.toUpperCase() : 'INFO'), source + (message ? ':' : ''), (message ? message : ''));
-
+export const logEvent = (source, message, level = 'info') => {
+  if (level === 'debug' && !LOG_DEBUG) {
+    return;
   }
+
+  const date = new Date(),
+    dateString = date.getFullYear() + '-' +
+    ('0' + (date.getMonth() + 1)).slice(-2) + '-' +
+    ('0' + date.getDate()).slice(-2) + ' ' +
+    ('0' + date.getHours()).slice(-2) + ':' +
+    ('0' + date.getMinutes()).slice(-2) + ':' +
+    ('0' + date.getSeconds()).slice(-2);
+
+  console.log('[' + dateString + ']', (level ? level.toUpperCase() : 'INFO'), source + (message ? ':' : ''), (message ? message : ''));
 };
 
 export const getTime = () => {
