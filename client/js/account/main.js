@@ -993,7 +993,7 @@ async function openChat(chat) {
 		}
 	});
 
-	await Promise.allSettled([detailPromise, messagesPromise]);
+	// 不阻塞调用方：UI 已切过去，消息在后台填充。
 }
 
 function closeChat() {
