@@ -16,13 +16,13 @@
 ## 技术栈与结构
 
 - 前端：`client/index.html` + `client/css/account.css` + `client/js/account/`（`api.js`、`main.js`、`secret.js`、`secretCrypto.mjs`、`call.js`、`groupCall.js`、`chatSocket.js`）；`client/public/_headers` 提供 CSP/HSTS 等安全头。
-- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 负责普通消息推送（按 50 人分批）、Secret Chat、1:1 通话信令、群通话成员/轨道信令；`worker/sfu.js` 代理 Cloudflare Realtime SFU，`worker/rate-limit.js` 提供 D1 共享限流。
+- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 负责普通消息推送（按 50 人分批）、Secret Chat、1:1 通话信令、群通话成员/轨道信令；`worker/sfu.js` 代理 Cloudflare Realtime SFU，`worker/calls.js` 提供 1:1 STUN/TURN 配置，`worker/rate-limit.js` 提供 D1 共享限流。
 - 账号/会话/好友：`worker/auth.js`、`worker/chats.js`、`worker/users.js`、`worker/friends.js`；文件：`worker/files.js` + `worker/telegram.js`（Telegram 优先，R2/KV 兜底）；链接预览：`worker/unfurl.js`（Cache API 缓存）；schema 在 `worker/schema.sql`。
 - 旧房间前端、旧后端（rooms/sfu/kvault/history）、`server/` Node 服务器、`client/js/v2`、Docker 构建与旧测试均已删除；本地参考：`../skylark-legacy-reference/`（含 git tag `legacy-room-mode` 与完整 tar 快照，不在仓库内）。
 
 ## 数据与限制
 
-- D1 表：`users`、`sessions`、`chats`（含 `group_handle`）、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）、`rate_limits`（共享限流）。
+- D1 表：`users`、`sessions`、`chats`（含 `group_handle`）、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）、`rate_limits`（共享限流）、`chat_reads`（1:1 已读位置）。
 - 文件字节：优先 Telegram（`TG_BOT_TOKEN` + `TG_CHAT_ID`，`sendDocument` 上传、`getFile` 流式下载）；未配置时用 R2 `FILES`，再退回 KV `FILES_KV`。云 Bot API 单文件 20MB；自建 local Bot API（`TG_API_BASE` + `TG_MAX_MB`）可到 2GB。前端上限读 `/api/files/config`。
 - 好友：`pending` 单行、`accepted` 双方各一行；非好友 1:1 每方向 24 小时 1 条文字，不能发文件/通话（服务端 `messageGate` 与 DO `call-*` 校验）。
 - 群：唯一 `room` ID（`room[a-z0-9_]{3,28}`，可自定义后缀，留空自动生成 8 位），`GET /api/chats/discover?q=` 搜索，`POST /api/chats/join {id}` 加入（兼容旧 UUID）；群消息不受好友限制。
@@ -45,7 +45,9 @@
 - 2026-12-07 群通话：恢复 `worker/sfu.js` 作为 Cloudflare Realtime SFU 代理，`/api/chat/ws` 转发群通话 join/tracks/leave，客户端 `groupCall.js` 发布/订阅 SFU；大群推送在 `worker/push.js` 按 50 人分批。SFU 会话创建与群通话信令已用 3 个真实账号 E2E 验证；实际 WebRTC 媒体未在无头环境验证。
 - 2026-12-07 账号与 UI：设置里支持改密码（当前会话保留，其他会话失效）；会话列表未读 badge + 标题总数（localStorage）；media viewer 修复图片超出屏幕；消息分页增加 `beforeId/afterId` 同毫秒游标。
 - 2026-12-07 消息删除：`DELETE /api/chats/:id/messages/:mid`，发送者或群 owner/admin 可软删除，推送 `message-delete`，会话列表预览同步更新；文件字节不删除。
-- 测试：29/29（新增限流、分批推送、SFU 代理、文件元信息）；CI 通过。优化后生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）；改密 E2E 1/1、分页 id 游标 1/1。
+- 2026-12-07 收尾：`/api/calls/config` 支持静态 TURN 与 Cloudflare TURN 临时凭证；群主可改群 ID（旧 ID 立即失效）；1:1 已读回执存 `chat_reads` 并实时推送；设置里可开启系统通知（`client/public/sw.js` 处理点击回跳）。
+- 2026-12-07 SFU 媒体回归：用 `@roamhq/wrtc` 向生产 SFU publish 合成音频+视频，第二个会话 subscribe，确认 `ontrack` 收到 audio/video、`framesDecoded=152`、音频/视频字节持续增长；随后清理测试账号。
+- 测试：31/31（新增限流、分批推送、SFU 代理、文件元信息、ICE/TURN 配置）；CI 通过。生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）；改密 1/1、分页 id 游标 1/1、群 ID 改名/已读回执/消息删除均通过；SFU 媒体（Node WebRTC）音频+视频通过。
 
 ## 关键决策
 
@@ -57,13 +59,16 @@
 - Secret Chat **不存服务端、不存本机**（内存 only），要求双方在线。
 - Secret Chat 用 P-256 ECDH + HKDF-SHA256 + AES-256-GCM；指纹可人工比对。
 - 普通消息在线时走 `/api/chat/ws` 实时推送；WS 在线时 120s/60s 慢速兜底，断线 15s 快速兜底，页面隐藏暂停轮询。未读计数存 localStorage，打开会话清零。
-- 1:1 通话 WebRTC P2P；群通话 Cloudflare Realtime SFU，每人一条 SFU 会话，服务端只转发信令和成员/轨道信息。
+- 1:1 通话 WebRTC P2P，ICE 配置由 `/api/calls/config` 下发（默认 STUN，配置后可带 TURN）；群通话 Cloudflare Realtime SFU，每人一条 SFU 会话，服务端只转发信令和成员/轨道信息。
 - 大群推送按 50 个用户一批调用 DO，避免单次请求过大。
 - 非好友每日一条限制在单条 `INSERT ... SELECT ... WHERE` 中原子判断；登录/发消息/上传/SFU 用 D1 `rate_limits` 共享计数。
 - 静态资源安全头：CSP、HSTS、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、Permissions-Policy。
 - 头像复用文件存储（`profiles.avatar_file_id`），仅登录用户可读。
 - 改密码需要当前密码；更新哈希后删除除当前 token 外的所有 session。
-- 1:1 通话用 WebRTC + 公共 STUN，无 TURN；信令复用 `/api/secret/ws`，服务端校验好友。
+- 群主可改群 ID；旧 ID 立即失效，成员关系保留。
+- 1:1 已读回执照 `chat_reads.last_read_at` 显示；群聊暂不做逐人已读回执。
+- 系统通知需要用户手势授权；Service Worker 只处理通知点击，不做离线缓存。
+- 1:1 通话用 WebRTC P2P；ICE 默认公共 STUN，可通过 `TURN_URLS/TURN_USERNAME/TURN_CREDENTIAL` 或 Cloudflare TURN 凭证启用 TURN；信令复用 `/api/secret/ws`，服务端校验好友。
 - 群加入按 `room…` 可见 ID，不需要邀请；非好友限制只作用于 1:1。
 - DO 单实例名从 `chat-room` 改为 `skylark-room`（改名后旧实例里的旧代码不再生效）。
 - 房间模式前后端、旧 SFU 计费/K-Vault/history、Docker 与 v2 加密库已全部删除；`worker/sfu.js` 作为群通话代理保留，只服务账号模式的群 SFU。
@@ -93,4 +98,4 @@ npm run deploy
 ## 测试现状
 
 - `npm test`：29 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密、D1 限流、分批推送、SFU 代理、文件元信息）。
-- 未覆盖：浏览器 UI 手测、真实 WebRTC 媒体（1:1 与群 SFU）、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连；生产 E2E 只验证到信令和 SFU 会话创建。
+- 未覆盖：浏览器 UI 手测、1:1 真实 WebRTC 媒体、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连；群 SFU 音频+视频已用 Node WebRTC 验证，浏览器端仍需一次真实通话回归。

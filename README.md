@@ -9,7 +9,7 @@
 ## ✨ 功能
 
 - **账号**：唯一 ID（3–32 位字母/数字/下划线，大小写不敏感）+ 随意名称；ID 用于登录、搜索、加好友；设置里可改密码并让其他设备下线。
-- **1:1 与群聊**：按 ID 找人或建群；群有唯一 ID（`room` 开头，可自定义后缀），可搜索、复制、直接加入，不需要邀请；消息可删除。
+- **1:1 与群聊**：按 ID 找人或建群；群有唯一 ID（`room` 开头，可自定义后缀，群主可改名），可搜索、复制、直接加入，不需要邀请；消息可删除。
 - **好友**：搜索 ID 发申请，对方通过后成为好友；`/api/friends` 管理。
 - **非好友限制**：1:1 里每天只能发 1 条文字；不能发文件、不能语音/视频通话。加好友后无限制。
 - **文件**：默认存 Telegram 机器人（参考 K-Vault），未配置时退回 R2 / KV；图片/视频/音频可直接预览，文件卡片显示名称/大小/类型/尺寸/时长，并提供下载按钮。
@@ -18,6 +18,7 @@
 - **语音/视频通话**：1:1 走 WebRTC P2P（好友限定）；群聊走 Cloudflare Realtime SFU，所有人 publish/subscribe 同一套 SFU，不限制应用层人数。
 - **Secret Chat**：1:1 P-256 ECDH + HKDF + AES-256-GCM；双方在线时直连，服务端不落库，本机也不写 localStorage。
 - **实时**：在线消息走 Durable Object WebSocket 推送；大群按 50 个用户一批推送。WebSocket 在线时只保留慢速兜底，页面隐藏暂停轮询；会话列表有未读 badge 和标题总数。
+- **已读与通知**：1:1 消息显示“已读”；设置里可开启系统通知，后台新消息会弹出，点击回到对应会话。
 
 ## 🚀 部署（Cloudflare Workers）
 
@@ -74,6 +75,8 @@ npm run dev
 | `FILES`（R2） | 可选 | 未配置 Telegram 时优先 R2，KV 再兜底 |
 | `CHAT_ROOM`（DO） | 必需 | WebSocket 推送、Secret Chat/1:1 通话信令、群通话成员状态 |
 | `CF_REALTIME_APP_ID` / `CF_REALTIME_APP_SECRET` | 群通话需要 | Cloudflare Realtime SFU 应用凭证，只在 Worker 使用 |
+| `TURN_URLS` / `TURN_USERNAME` / `TURN_CREDENTIAL` | 可选 | 自建或第三方 TURN，多个 URL 用逗号分隔 |
+| `CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN` | 可选 | 向 Cloudflare Realtime 动态申请短期 TURN 凭证 |
 
 - Telegram：找 @BotFather 建机器人，拉进一个只给机器人看的私有群/频道，`TG_CHAT_ID` 填 `-100...` 群 id；`npx wrangler secret put` 写入。20MB 是云 Bot API 的下载上限，2GB 需自建 [local Bot API](https://github.com/tdlib/telegram-bot-api)。
 - 密码 PBKDF2-SHA256 + 随机盐，100000 次（Workers WebCrypto 上限）；会话 token 只存 SHA-256，浏览器拿 httpOnly cookie。
@@ -85,7 +88,7 @@ npm run dev
 - 关系对称：接受后双方各存一行 `accepted`；删除好友会同时删两边。
 - 非好友 1:1：每个方向每 24 小时 1 条文字；发文件返回 `friend_required`，第二条消息返回 `daily_limit`。
 - 群聊不受好友限制；群成员都能发言。
-- 群 ID 格式 `room[a-z0-9_]{3,28}`；创建时可只填后缀（自动补 `room`），留空则自动生成。搜索接口 `GET /api/chats/discover?q=`，加入 `POST /api/chats/join {id}` 同时兼容旧 UUID。
+- 群 ID 格式 `room[a-z0-9_]{3,28}`；创建时可只填后缀（自动补 `room`），留空则自动生成。群主可在群设置里改 ID，旧 ID 立即失效。搜索接口 `GET /api/chats/discover?q=`，加入 `POST /api/chats/join {id}` 同时兼容旧 UUID。
 - 1:1 通话在服务端校验好友关系，非好友的 `call-*` 信令直接拒绝；群通话校验群成员身份。
 
 ## 📞 通话
@@ -93,7 +96,7 @@ npm run dev
 - 1:1 语音/视频：浏览器 `RTCPeerConnection`，媒体 P2P，不经过服务器；信令走 `/api/secret/ws`，只转发不落库。
 - 群聊语音/视频：每个参与者与 Cloudflare Realtime SFU 建立一条连接，本地音视频 publish、远端 subscribe；信令走 `/api/chat/ws`，DO 校验群成员后转发。
 - 群通话不设应用层人数上限；大群推送按批发送。媒体对 Cloudflare SFU 可见，不是端到端加密。
-- 1:1 使用公共 STUN；没有 TURN，双方都在对称 NAT 后可能连不上。群通话走 SFU，不依赖双方直连。
+- 1:1 默认公共 STUN；配置 `TURN_URLS` 或 Cloudflare TURN 凭证后会自动下发 TURN，改善对称 NAT 连通性。群通话走 SFU，不依赖双方直连。
 
 ## 🔐 安全与隐私
 
@@ -106,12 +109,12 @@ npm run dev
 ## 🧱 当前限制
 
 - 消息默认明文；群聊没有 E2EE。
-- 1:1 通话没有 TURN，对称 NAT 下可能失败；群通话依赖 Cloudflare Realtime SFU 配置。
+- 1:1 默认只有 STUN，可配置 TURN 改善对称 NAT；群通话依赖 Cloudflare Realtime SFU 配置。
 - 群通话没有通话记录、没有举手/主持人控制；媒体未在本仓库的无头环境验证。
 - 非好友每天 1 条的限制按“会话 + 发送者 + 24 小时”统计，不做全站累计。
 - 文件上限取决于存储：Telegram 云 API 20MB、KV 20MB、R2 20MB（代码上限，可调）；Secret Chat 不支持文件。
 - 旧房间模式（公开房间、K-Vault 代理、云端历史）代码已移除；`worker/sfu.js` 只保留为群通话代理。需要对照旧代码时使用本地归档（不入库）。
-- 没有账号找回、已读回执、消息编辑/撤回。
+- 没有账号找回、群聊逐人已读回执、消息编辑/撤回（消息可删除）。
 
 ## 📦 与上游的区别
 
