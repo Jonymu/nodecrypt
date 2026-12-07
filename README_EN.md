@@ -8,7 +8,7 @@ Live demo: <https://chat.120985.xyz>
 
 ## ✨ Features
 
-- **Accounts**: unique ID (3–32 letters/digits/underscore, case-insensitive) plus a free display name; the ID is used to log in, search and add friends.
+- **Accounts**: unique ID (3–32 letters/digits/underscore, case-insensitive) plus a free display name; the ID is used to log in, search and add friends. Settings include password change, which signs out other sessions.
 - **1:1 & groups**: find people by ID or create a group. Every group has a unique ID starting with `room` (custom suffix allowed), searchable and joinable without an invite.
 - **Friends**: send a request by ID; once accepted, messaging/files/calls are unrestricted.
 - **Non-friend limits**: one text message per 24 hours per direction in a 1:1 chat; files and calls are blocked until you become friends.
@@ -17,7 +17,7 @@ Live demo: <https://chat.120985.xyz>
 - **Link previews**: the first URL in a message becomes a card with title, description and cover image.
 - **Voice/video calls**: 1:1 WebRTC P2P (friends only); group calls use Cloudflare Realtime SFU, with every participant publishing/subscribing to the same SFU and no app-level participant cap.
 - **Secret Chat**: 1:1 P-256 ECDH + HKDF + AES-256-GCM, memory only on both client and server.
-- **Realtime**: Durable Object WebSocket push, batched at 50 users per request for large groups; slow fallback polling while the WebSocket is online, paused when the page is hidden.
+- **Realtime**: Durable Object WebSocket push, batched at 50 users per request for large groups; slow fallback polling while the WebSocket is online, paused when the page is hidden; unread badges and a title counter.
 
 ## 🚀 Deploy (Cloudflare Workers)
 

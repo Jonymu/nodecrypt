@@ -43,7 +43,8 @@
 - 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
 - 2026-12-07 优化：会话列表改单条聚合 SQL；WS 在线时轮询降到 120s/60s、页面隐藏暂停；历史消息支持“加载更早”；登录清理过期 session；非好友每日限制改为原子 INSERT；登录/发消息/上传/SFU 使用 D1 共享限流；静态资源加 CSP/HSTS 等安全头；unfurl 加 Cache API；文件卡片支持预览/元信息/下载。
 - 2026-12-07 群通话：恢复 `worker/sfu.js` 作为 Cloudflare Realtime SFU 代理，`/api/chat/ws` 转发群通话 join/tracks/leave，客户端 `groupCall.js` 发布/订阅 SFU；大群推送在 `worker/push.js` 按 50 人分批。SFU 会话创建与群通话信令已用 3 个真实账号 E2E 验证；实际 WebRTC 媒体未在无头环境验证。
-- 测试：29/29（新增限流、分批推送、SFU 代理、文件元信息）；CI 通过。优化后生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）。
+- 2026-12-07 账号与 UI：设置里支持改密码（当前会话保留，其他会话失效）；会话列表未读 badge + 标题总数（localStorage）；media viewer 修复图片超出屏幕；消息分页增加 `beforeId/afterId` 同毫秒游标。
+- 测试：29/29（新增限流、分批推送、SFU 代理、文件元信息）；CI 通过。优化后生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）；改密 E2E 1/1、分页 id 游标 1/1。
 
 ## 关键决策
 
@@ -54,12 +55,13 @@
 - 默认消息明文存 D1；只有 Secret Chat 是 E2EE。
 - Secret Chat **不存服务端、不存本机**（内存 only），要求双方在线。
 - Secret Chat 用 P-256 ECDH + HKDF-SHA256 + AES-256-GCM；指纹可人工比对。
-- 普通消息在线时走 `/api/chat/ws` 实时推送；WS 在线时 120s/60s 慢速兜底，断线 15s 快速兜底，页面隐藏暂停轮询。
+- 普通消息在线时走 `/api/chat/ws` 实时推送；WS 在线时 120s/60s 慢速兜底，断线 15s 快速兜底，页面隐藏暂停轮询。未读计数存 localStorage，打开会话清零。
 - 1:1 通话 WebRTC P2P；群通话 Cloudflare Realtime SFU，每人一条 SFU 会话，服务端只转发信令和成员/轨道信息。
 - 大群推送按 50 个用户一批调用 DO，避免单次请求过大。
 - 非好友每日一条限制在单条 `INSERT ... SELECT ... WHERE` 中原子判断；登录/发消息/上传/SFU 用 D1 `rate_limits` 共享计数。
 - 静态资源安全头：CSP、HSTS、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、Permissions-Policy。
 - 头像复用文件存储（`profiles.avatar_file_id`），仅登录用户可读。
+- 改密码需要当前密码；更新哈希后删除除当前 token 外的所有 session。
 - 1:1 通话用 WebRTC + 公共 STUN，无 TURN；信令复用 `/api/secret/ws`，服务端校验好友。
 - 群加入按 `room…` 可见 ID，不需要邀请；非好友限制只作用于 1:1。
 - DO 单实例名从 `chat-room` 改为 `skylark-room`（改名后旧实例里的旧代码不再生效）。
