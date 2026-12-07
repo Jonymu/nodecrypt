@@ -53,6 +53,8 @@ npx wrangler deploy
 npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-group-id.sql
 # 共享限流表（登录/发消息/上传/SFU）
 npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-rate-limits.sql
+# 1:1 已读回执
+npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-read-receipts.sql
 ```
 
 本地开发：

@@ -27,6 +27,7 @@ Existing databases need the group-ID and rate-limit migrations:
 ```bash
 npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-group-id.sql
 npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-rate-limits.sql
+npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-read-receipts.sql
 ```
 
 ```bash
