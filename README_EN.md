@@ -12,16 +12,21 @@ Live demo: <https://chat.120985.xyz>
 - **1:1 & groups**: find people by ID or create a group. Every group has a unique ID starting with `room` (custom suffix allowed), searchable and joinable without an invite.
 - **Friends**: send a request by ID; once accepted, messaging/files/calls are unrestricted.
 - **Non-friend limits**: one text message per 24 hours per direction in a 1:1 chat; files and calls are blocked until you become friends.
-- **Files**: stored on a Telegram bot by default (K-Vault style), falling back to R2/KV. Images, video and audio render inline.
+- **Files**: stored on a Telegram bot by default (K-Vault style), falling back to R2/KV. Images, video and audio preview inline; file cards show name, size, type, dimensions and duration with a download button.
 - **Avatars**: upload in profile settings; shown in the chat list, messages and call UI.
 - **Link previews**: the first URL in a message becomes a card with title, description and cover image.
-- **Voice/video calls**: 1:1 WebRTC P2P, friends only; signalling rides the Secret Chat WebSocket.
+- **Voice/video calls**: 1:1 WebRTC P2P (friends only); group calls use Cloudflare Realtime SFU, with every participant publishing/subscribing to the same SFU and no app-level participant cap.
 - **Secret Chat**: 1:1 P-256 ECDH + HKDF + AES-256-GCM, memory only on both client and server.
-- **Realtime**: Durable Object WebSocket push with 15-second HTTP polling fallback.
+- **Realtime**: Durable Object WebSocket push, batched at 50 users per request for large groups; slow fallback polling while the WebSocket is online, paused when the page is hidden.
 
 ## 🚀 Deploy (Cloudflare Workers)
 
-Existing databases need the group-ID migration: `npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-group-id.sql`.
+Existing databases need the group-ID and rate-limit migrations:
+
+```bash
+npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-group-id.sql
+npx wrangler d1 execute <db> --remote --file=worker/migrations/2026-12-07-rate-limits.sql
+```
 
 ```bash
 npm ci
@@ -30,6 +35,9 @@ npx wrangler d1 execute skylark-chat --remote --file=worker/schema.sql
 # put database_id into wrangler.toml [[d1_databases]] (binding = "DB")
 npx wrangler secret put TG_BOT_TOKEN
 npx wrangler secret put TG_CHAT_ID
+# optional: group SFU calls
+npx wrangler secret put CF_REALTIME_APP_ID
+npx wrangler secret put CF_REALTIME_APP_SECRET
 npm run build
 npx wrangler deploy
 ```
@@ -46,7 +54,8 @@ Pushes to `main` trigger Cloudflare Workers Builds. Bind your custom domain to t
 | `TG_API_BASE` / `TG_MAX_MB` | unset | self-hosted local Bot API base and per-file limit (cloud API is fixed at 20MB) |
 | `FILES_KV` (KV) | fallback | file bytes when Telegram is not configured, 20MB per file |
 | `FILES` (R2) | optional | preferred over KV when Telegram is not configured |
-| `CHAT_ROOM` (DO) | required | WebSocket push, Secret Chat/call signalling, legacy billing |
+| `CHAT_ROOM` (DO) | required | WebSocket push, Secret Chat/1:1 signalling, group-call membership |
+| `CF_REALTIME_APP_ID` / `CF_REALTIME_APP_SECRET` | group calls | Cloudflare Realtime SFU credentials, used only in the Worker |
 
 - Passwords: PBKDF2-SHA256 with a random salt and 100000 iterations (Workers WebCrypto limit). Session tokens are stored as SHA-256 only.
 - Telegram: create a bot with @BotFather, add it to a private group/channel, set `TG_CHAT_ID` (`-100...`). 20MB is the cloud Bot API download cap; self-host [local Bot API](https://github.com/tdlib/telegram-bot-api) for 2GB.
@@ -56,13 +65,14 @@ Pushes to `main` trigger Cloudflare Workers Builds. Bind your custom domain to t
 - `POST /api/friends/request {handle}`; the other side calls `POST /api/friends/accept {user_id}`.
 - Relationships are symmetric: accepted means one row per direction; removing a friend deletes both.
 - Non-friend 1:1: one text per 24h per sender; files return `friend_required`, the second message returns `daily_limit`.
-- Groups ignore the friend rule. Calls are also gated server-side (`call-*` signals from non-friends are rejected).
+- Groups ignore the friend rule. 1:1 calls are gated server-side (`call-*` from non-friends is rejected); group calls require group membership.
 
 ## 📞 Calls
 
-- 1:1 voice/video over `RTCPeerConnection`; media is P2P and never touches the server.
-- Signalling uses `/api/secret/ws` (relay only, no storage); both users must be online and friends.
-- Public STUN only, no TURN; symmetric NAT on both sides can fail. Add TURN in `client/js/account/call.js` if needed.
+- 1:1 voice/video over `RTCPeerConnection`; media is P2P and never touches the server. Signalling uses `/api/secret/ws` (relay only, no storage); both users must be online and friends.
+- Group voice/video uses Cloudflare Realtime SFU: each participant opens one session, publishes local tracks and subscribes to remote tracks. Signalling uses `/api/chat/ws`; the DO verifies group membership.
+- There is no app-level participant cap; large-group pushes are batched. SFU media is visible to Cloudflare and is not end-to-end encrypted.
+- 1:1 calls use public STUN only; no TURN, so symmetric NAT on both sides can fail. Group calls do not depend on peer-to-peer connectivity.
 
 ## 🔐 Security & privacy
 
@@ -74,9 +84,10 @@ Pushes to `main` trigger Cloudflare Workers Builds. Bind your custom domain to t
 ## 🧱 Limitations
 
 - No group E2EE; messages are plaintext by default.
-- Calls are 1:1 only; no group calls, no TURN, no call history.
+- 1:1 calls have no TURN and can fail behind symmetric NAT; group calls require Cloudflare Realtime SFU credentials.
+- No group call history, hand-raise or host controls; media was not verified in this repo's headless environment.
 - File cap depends on storage (Telegram cloud / KV / R2 are all 20MB by default); Secret Chat has no files.
-- Legacy room mode (public rooms, SFU, K-Vault proxy, cloud history) has been removed; a local archive is kept outside the repo.
+- Legacy room mode (public rooms, K-Vault proxy, cloud history) has been removed; `worker/sfu.js` remains only as the group-call proxy. An archive of the old code is kept outside the repo.
 - No account recovery, read receipts, message editing or deletion.
 
 ## 📄 License

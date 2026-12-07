@@ -12,12 +12,12 @@
 - **1:1 与群聊**：按 ID 找人或建群；群有唯一 ID（`room` 开头，可自定义后缀），可搜索、复制、直接加入，不需要邀请。
 - **好友**：搜索 ID 发申请，对方通过后成为好友；`/api/friends` 管理。
 - **非好友限制**：1:1 里每天只能发 1 条文字；不能发文件、不能语音/视频通话。加好友后无限制。
-- **文件**：默认存 Telegram 机器人（参考 K-Vault），未配置时退回 R2 / KV；图片/视频/音频内联，其它文件下载。
+- **文件**：默认存 Telegram 机器人（参考 K-Vault），未配置时退回 R2 / KV；图片/视频/音频可直接预览，文件卡片显示名称/大小/类型/尺寸/时长，并提供下载按钮。
 - **头像**：个人资料里上传，聊天列表、消息、通话界面都会显示。
 - **链接预览**：消息里的第一个链接会抓到标题/描述/封面，显示成卡片。
-- **语音/视频通话**：1:1 WebRTC P2P，好友限定；信令复用 Secret Chat 的 WebSocket。
+- **语音/视频通话**：1:1 走 WebRTC P2P（好友限定）；群聊走 Cloudflare Realtime SFU，所有人 publish/subscribe 同一套 SFU，不限制应用层人数。
 - **Secret Chat**：1:1 P-256 ECDH + HKDF + AES-256-GCM；双方在线时直连，服务端不落库，本机也不写 localStorage。
-- **实时**：在线消息走 Durable Object WebSocket 推送，断线时 15 秒 HTTP 轮询兜底。
+- **实时**：在线消息走 Durable Object WebSocket 推送；大群按 50 个用户一批推送。WebSocket 在线时只保留慢速兜底，页面隐藏暂停轮询。
 
 ## 🚀 部署（Cloudflare Workers）
 
@@ -34,6 +34,10 @@ npx wrangler d1 execute skylark-chat --remote --file=worker/schema.sql
 npx wrangler secret put TG_BOT_TOKEN
 npx wrangler secret put TG_CHAT_ID
 
+# 3b) 群聊 SFU 通话（可选）：Cloudflare Realtime 应用凭证
+npx wrangler secret put CF_REALTIME_APP_ID
+npx wrangler secret put CF_REALTIME_APP_SECRET
+
 # 4) 构建前端并部署
 npm run build
 npx wrangler deploy
@@ -41,10 +45,13 @@ npx wrangler deploy
 
 推送到 `main` 会触发 Cloudflare Workers Builds 自动部署。自定义域名绑定到该 Worker（本仓库的 Builds 项目沿用内部名 `nodecrypt`；界面/仓库已改名 Skylark）。
 
-已有旧库升级群 ID 字段（新库跳过）：
+已有旧库升级（新库跳过）：
 
 ```bash
+# 群 ID 字段
 npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-group-id.sql
+# 共享限流表（登录/发消息/上传/SFU）
+npx wrangler d1 execute <你的库名> --remote --file=worker/migrations/2026-12-07-rate-limits.sql
 ```
 
 本地开发：
@@ -65,7 +72,8 @@ npm run dev
 | `TG_API_BASE` / `TG_MAX_MB` | 未设置 | 自建 local Bot API 地址与单文件上限（云 API 固定 20MB） |
 | `FILES_KV`（KV） | 兜底 | 未配置 Telegram 时存文件字节，单文件 20MB |
 | `FILES`（R2） | 可选 | 未配置 Telegram 时优先 R2，KV 再兜底 |
-| `CHAT_ROOM`（DO） | 必需 | WebSocket 推送、Secret Chat/通话信令、旧版计费 |
+| `CHAT_ROOM`（DO） | 必需 | WebSocket 推送、Secret Chat/1:1 通话信令、群通话成员状态 |
+| `CF_REALTIME_APP_ID` / `CF_REALTIME_APP_SECRET` | 群通话需要 | Cloudflare Realtime SFU 应用凭证，只在 Worker 使用 |
 
 - Telegram：找 @BotFather 建机器人，拉进一个只给机器人看的私有群/频道，`TG_CHAT_ID` 填 `-100...` 群 id；`npx wrangler secret put` 写入。20MB 是云 Bot API 的下载上限，2GB 需自建 [local Bot API](https://github.com/tdlib/telegram-bot-api)。
 - 密码 PBKDF2-SHA256 + 随机盐，100000 次（Workers WebCrypto 上限）；会话 token 只存 SHA-256，浏览器拿 httpOnly cookie。
@@ -78,13 +86,14 @@ npm run dev
 - 非好友 1:1：每个方向每 24 小时 1 条文字；发文件返回 `friend_required`，第二条消息返回 `daily_limit`。
 - 群聊不受好友限制；群成员都能发言。
 - 群 ID 格式 `room[a-z0-9_]{3,28}`；创建时可只填后缀（自动补 `room`），留空则自动生成。搜索接口 `GET /api/chats/discover?q=`，加入 `POST /api/chats/join {id}` 同时兼容旧 UUID。
-- 通话在服务端也会校验好友关系，非好友的 `call-*` 信令直接拒绝。
+- 1:1 通话在服务端校验好友关系，非好友的 `call-*` 信令直接拒绝；群通话校验群成员身份。
 
 ## 📞 通话
 
-- 1:1 语音/视频，基于浏览器 `RTCPeerConnection`，媒体 P2P，不经过服务器。
-- 信令走 `/api/secret/ws`，只转发，不落库；双方必须同时在线且是好友。
-- 使用公共 STUN；没有 TURN，双方都在对称 NAT 后可能连不上（可自行在 `call.js` 增加 TURN）。
+- 1:1 语音/视频：浏览器 `RTCPeerConnection`，媒体 P2P，不经过服务器；信令走 `/api/secret/ws`，只转发不落库。
+- 群聊语音/视频：每个参与者与 Cloudflare Realtime SFU 建立一条连接，本地音视频 publish、远端 subscribe；信令走 `/api/chat/ws`，DO 校验群成员后转发。
+- 群通话不设应用层人数上限；大群推送按批发送。媒体对 Cloudflare SFU 可见，不是端到端加密。
+- 1:1 使用公共 STUN；没有 TURN，双方都在对称 NAT 后可能连不上。群通话走 SFU，不依赖双方直连。
 
 ## 🔐 安全与隐私
 
@@ -97,16 +106,17 @@ npm run dev
 ## 🧱 当前限制
 
 - 消息默认明文；群聊没有 E2EE。
-- 音频/视频通话仅 1:1，没有群通话、没有 TURN、没有通话记录。
+- 1:1 通话没有 TURN，对称 NAT 下可能失败；群通话依赖 Cloudflare Realtime SFU 配置。
+- 群通话没有通话记录、没有举手/主持人控制；媒体未在本仓库的无头环境验证。
 - 非好友每天 1 条的限制按“会话 + 发送者 + 24 小时”统计，不做全站累计。
 - 文件上限取决于存储：Telegram 云 API 20MB、KV 20MB、R2 20MB（代码上限，可调）；Secret Chat 不支持文件。
-- 旧房间模式（公开房间、SFU、K-Vault 代理、云端历史）代码已移除；需要对照时使用本地归档（不入库）。
+- 旧房间模式（公开房间、K-Vault 代理、云端历史）代码已移除；`worker/sfu.js` 只保留为群通话代理。需要对照旧代码时使用本地归档（不入库）。
 - 没有账号找回、已读回执、消息编辑/撤回。
 
 ## 📦 与上游的区别
 
 - 项目名从 NodeCrypt 改为 **Skylark / 云雀**，包名、仓库、界面同步更名；Worker 内部服务名沿用 `nodecrypt`（Cloudflare Workers Builds 绑定）。
-- 移除房间制，改为账号制：唯一 ID、好友、群、头像、文件、通话、链接预览。
+- 移除房间制，改为账号制：唯一 ID、好友、群、头像、文件、1:1 与群 SFU 通话、链接预览。
 - 文件不再只依赖 KV/R2，默认走 Telegram。
 - Secret Chat 改为“服务端与本机都不存”。
 

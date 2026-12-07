@@ -7,7 +7,7 @@
 // 需要配置（wrangler secret / 环境变量）：
 //   CF_REALTIME_APP_ID      Cloudflare Realtime 应用 ID
 //   CF_REALTIME_APP_SECRET  Cloudflare Realtime 应用密钥
-// 没配置时这里返回 501，前端会自动退回 P2P mesh（功能可用，只是上行 N-1 路）。
+// 没配置时这里返回 501；群通话需要先配置这两个 secret。
 
 import { consumeRateLimit } from './rate-limit.js';
 

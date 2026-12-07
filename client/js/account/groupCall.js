@@ -155,7 +155,11 @@ async function publishLocal() {
 	call.local = stream;
 	call.pc = new RTCPeerConnection(rtcConfig);
 	call.pc.ontrack = handleTrack;
-	for (const track of stream.getTracks()) call.pc.addTrack(track, stream);
+	const entries = [];
+	for (const track of stream.getTracks()) {
+		const transceiver = call.pc.addTransceiver(track, { direction: 'sendonly' });
+		entries.push({ transceiver, trackName: track.kind === 'video' ? 'camera' : 'microphone' });
+	}
 
 	const localTile = ensureTile(call.self.uid, call.self.name, true);
 	localTile.stream = stream;
@@ -169,19 +173,20 @@ async function publishLocal() {
 	if (!call || call.leaving) return;
 
 	const tracks = [];
-	for (const transceiver of call.pc.getTransceivers()) {
-		const track = transceiver.sender && transceiver.sender.track;
-		if (!track || !transceiver.mid) continue;
+	for (const entry of entries) {
+		const track = entry.transceiver.sender && entry.transceiver.sender.track;
+		if (!track || !entry.transceiver.mid) continue;
 		tracks.push({
-			mid: String(transceiver.mid),
-			trackName: track.kind + '-' + call.self.uid,
+			mid: String(entry.transceiver.mid),
+			trackName: entry.trackName,
 			kind: track.kind
 		});
 	}
 	if (!tracks.length) throw new Error('没有可发布的音视频轨道');
 
 	const published = await api.sfuPublish(call.sessionId, call.pc.localDescription, tracks);
-	if (published.answer) await call.pc.setRemoteDescription(published.answer);
+	if (!published.answer || !published.answer.sdp) throw new Error('SFU 未返回应答');
+	await call.pc.setRemoteDescription(published.answer);
 	call.publishMids = tracks.map((track) => track.mid);
 	sendChatSignal({
 		type: 'group-call-tracks',
@@ -194,28 +199,48 @@ async function publishLocal() {
 
 async function subscribeOne(peer, track) {
 	if (!call || call.leaving || !call.pc) return;
+	const wanted = [{
+		uid: peer.uid,
+		name: peer.name,
+		kind: track.kind,
+		sessionId: peer.sfuSessionId,
+		trackName: track.trackName
+	}];
 	const result = await api.sfuSubscribe(call.sessionId, [{
 		sessionId: peer.sfuSessionId,
 		trackName: track.trackName
 	}]);
+	// Cloudflare 在 subscribe 响应里经常不返回 remote mid；能用的先记，剩下的
+	// 在 setRemoteDescription 之后从 recvonly transceiver 反查。
 	for (const item of result.results || []) {
 		if (!item || !item.mid) continue;
-		const mid = String(item.mid);
-		const info = { uid: peer.uid, name: peer.name, kind: track.kind };
-		call.info.set(mid, info);
-		const orphan = call.orphan.get(mid);
+		call.info.set(String(item.mid), { uid: peer.uid, name: peer.name, kind: track.kind });
+	}
+	if (!result.offer || !result.offer.sdp) throw new Error('no_offer');
+	await call.pc.setRemoteDescription(result.offer);
+	const unassigned = call.pc.getTransceivers().filter((transceiver) => (
+		transceiver.mid &&
+		!call.info.has(String(transceiver.mid)) &&
+		(transceiver.direction === 'recvonly' || transceiver.currentDirection === 'recvonly')
+	));
+	const claimed = new Set();
+	for (const transceiver of unassigned) {
+		const remoteKind = transceiver.receiver && transceiver.receiver.track && transceiver.receiver.track.kind;
+		let match = wanted.find((item) => item.kind === remoteKind && !claimed.has(item)) || null;
+		if (!match) match = wanted.find((item) => !claimed.has(item)) || null;
+		if (!match) continue;
+		claimed.add(match);
+		call.info.set(String(transceiver.mid), { uid: match.uid, name: match.name, kind: match.kind });
+		const orphan = call.orphan.get(String(transceiver.mid));
 		if (orphan) {
-			call.orphan.delete(mid);
-			attachStream(info.uid, info.name, orphan.track, info.kind);
+			call.orphan.delete(String(transceiver.mid));
+			attachStream(match.uid, match.name, orphan.track, match.kind);
 		}
 	}
-	if (!result.offer) return;
-	await call.pc.setRemoteDescription(result.offer);
 	const answer = await call.pc.createAnswer();
 	await call.pc.setLocalDescription(answer);
-	if (result.requiresImmediateRenegotiation) {
-		await api.sfuRenegotiate(call.sessionId, call.pc.localDescription);
-	}
+	await waitIce(call.pc);
+	await api.sfuRenegotiate(call.sessionId, call.pc.localDescription);
 }
 
 function subscribePeer(peer, tracks) {
@@ -228,9 +253,19 @@ function subscribePeer(peer, tracks) {
 		call.subscribed.add(key);
 		subscribeChain = subscribeChain
 			.then(() => subscribeOne(peer, track))
+			.then(() => {
+				if (call) call.retries.delete(key);
+			})
 			.catch((error) => {
-				console.warn('[group-call] subscribe failed', error);
-				call && call.subscribed.delete(key);
+				console.warn('[group-call] subscribe failed', error && (error.message || error));
+				if (!call) return;
+				call.subscribed.delete(key);
+				const retries = (call.retries.get(key) || 0) + 1;
+				if (retries > 5 || call.leaving) return;
+				call.retries.set(key, retries);
+				setTimeout(() => {
+					if (call && !call.leaving) subscribePeer(peer, [track]).catch(() => {});
+				}, Math.min(300 * retries, 1500));
 			});
 	}
 	return subscribeChain;
@@ -340,6 +375,7 @@ export async function startGroupCall(chat, video) {
 		info: new Map(),
 		orphan: new Map(),
 		subscribed: new Set(),
+		retries: new Map(),
 		joinTimer: null
 	};
 	showOverlay(chat);

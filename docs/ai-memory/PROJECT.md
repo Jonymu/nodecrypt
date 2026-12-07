@@ -4,7 +4,7 @@
 
 ## 是什么
 
-纯 Web 的账号制聊天：唯一 ID + 密码登录，1:1/群聊、好友、文件、1:1 语音视频通话、链接预览、头像；消息默认存 Cloudflare D1，Secret Chat 端到端加密且不留记录。由 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt) 的账号分支演化而来，已改名为 Skylark / 云雀，独立维护，ISC。线上：<https://chat.120985.xyz>（Worker 内部名仍是 `nodecrypt`，Cloudflare Workers Builds 绑定旧项目；仓库/包/界面已改名 Skylark）。
+纯 Web 的账号制聊天：唯一 ID + 密码登录，1:1/群聊、好友、文件、1:1 P2P 与群聊 SFU 语音视频通话、链接预览、头像；消息默认存 Cloudflare D1，Secret Chat 端到端加密且不留记录。由 [`shuaiplus/nodecrypt`](https://github.com/shuaiplus/nodecrypt) 的账号分支演化而来，已改名为 Skylark / 云雀，独立维护，ISC。线上：<https://chat.120985.xyz>（Worker 内部名仍是 `nodecrypt`，Cloudflare Workers Builds 绑定旧项目；仓库/包/界面已改名 Skylark）。
 
 ## 定位与信任模型
 
@@ -15,20 +15,21 @@
 
 ## 技术栈与结构
 
-- 前端：`client/index.html` + `client/css/account.css` + `client/js/account/`（`api.js`、`main.js`、`secret.js`、`secretCrypto.mjs`、`call.js`）。
-- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 只负责普通消息推送、Secret Chat 与通话信令转发。
-- 账号/会话/好友：`worker/auth.js`、`worker/chats.js`、`worker/users.js`、`worker/friends.js`；文件：`worker/files.js` + `worker/telegram.js`（Telegram 优先，R2/KV 兜底）；schema 在 `worker/schema.sql`。
+- 前端：`client/index.html` + `client/css/account.css` + `client/js/account/`（`api.js`、`main.js`、`secret.js`、`secretCrypto.mjs`、`call.js`、`groupCall.js`、`chatSocket.js`）；`client/public/_headers` 提供 CSP/HSTS 等安全头。
+- 后端：Worker `worker/index.js`；D1 绑定 `DB`；Durable Object `ChatRoom` 负责普通消息推送（按 50 人分批）、Secret Chat、1:1 通话信令、群通话成员/轨道信令；`worker/sfu.js` 代理 Cloudflare Realtime SFU，`worker/rate-limit.js` 提供 D1 共享限流。
+- 账号/会话/好友：`worker/auth.js`、`worker/chats.js`、`worker/users.js`、`worker/friends.js`；文件：`worker/files.js` + `worker/telegram.js`（Telegram 优先，R2/KV 兜底）；链接预览：`worker/unfurl.js`（Cache API 缓存）；schema 在 `worker/schema.sql`。
 - 旧房间前端、旧后端（rooms/sfu/kvault/history）、`server/` Node 服务器、`client/js/v2`、Docker 构建与旧测试均已删除；本地参考：`../skylark-legacy-reference/`（含 git tag `legacy-room-mode` 与完整 tar 快照，不在仓库内）。
 
 ## 数据与限制
 
-- D1 表：`users`、`sessions`、`chats`（含 `group_handle`）、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）。
+- D1 表：`users`、`sessions`、`chats`（含 `group_handle`）、`chat_members`、`messages`（明文 body）、`files`（元数据）、`profiles`（头像）、`friendships`（pending/accepted 双向行）、`rate_limits`（共享限流）。
 - 文件字节：优先 Telegram（`TG_BOT_TOKEN` + `TG_CHAT_ID`，`sendDocument` 上传、`getFile` 流式下载）；未配置时用 R2 `FILES`，再退回 KV `FILES_KV`。云 Bot API 单文件 20MB；自建 local Bot API（`TG_API_BASE` + `TG_MAX_MB`）可到 2GB。前端上限读 `/api/files/config`。
 - 好友：`pending` 单行、`accepted` 双方各一行；非好友 1:1 每方向 24 小时 1 条文字，不能发文件/通话（服务端 `messageGate` 与 DO `call-*` 校验）。
 - 群：唯一 `room` ID（`room[a-z0-9_]{3,28}`，可自定义后缀，留空自动生成 8 位），`GET /api/chats/discover?q=` 搜索，`POST /api/chats/join {id}` 加入（兼容旧 UUID）；群消息不受好友限制。
-- 文件上限按存储：Telegram 云 API 20MB、KV 20MB、R2 20MB；前端从 `/api/files/config` 读取。
+- 文件上限按存储：Telegram 云 API 20MB、KV 20MB、R2 20MB；前端从 `/api/files/config` 读取。文件消息携带 `name/size/mime` 和可选的 `width/height/duration`；下载接口支持 `?download=1` 强制 attachment。
 - Secret Chat：消息只在内存，刷新/退出即消失；单会话最多 500 条。
-- 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100；PBKDF2-SHA256 100000 次（Workers 上限）。
+- 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100（服务端多取 1 条判断 `hasMore`）；PBKDF2-SHA256 100000 次（Workers 上限）。
+- 群通话：每位参与者一条 Cloudflare Realtime SFU 会话，应用层不限制人数；信令只存在 DO 内存，断线/DO 重启即丢失。
 
 ## 当前状态（2026-12-07）
 
@@ -40,7 +41,9 @@
 - 好友/头像/群加入/非好友限制/链接预览：2026-12-06 用 3 个真实账号跑 HTTP E2E，23/23 通过；之后群 ID 专项 E2E（自定义/重复 409/自动生成/搜索/加入）通过，测试数据已清理。
 - 通话信令：两个真实账号 WebSocket 验证好友 offer 转发、非好友 `friend_required` 拒绝，2/2 通过；WebRTC 媒体未在无头环境验证。
 - 项目已改名 Skylark（仓库 `Jonymu/skylark-chat`、包名、界面）；Worker 内部名仍是 `nodecrypt`，因为 Workers Builds 项目绑定该脚本。尝试迁移到 `skylark-chat` 后发现 Builds 仍部署 `nodecrypt`，已把域名移回；Worker 改名需在 Cloudflare 控制台重新连接 Builds 项目。
-- 测试：22/22（账号、会话、好友、群 ID、Secret 加密、Telegram 上传下载）；CI / Cloudflare Builds 通过。旧代码清理后重新跑过 HTTP 23/23、聊天 WS 推送与通话信令 E2E。
+- 2026-12-07 优化：会话列表改单条聚合 SQL；WS 在线时轮询降到 120s/60s、页面隐藏暂停；历史消息支持“加载更早”；登录清理过期 session；非好友每日限制改为原子 INSERT；登录/发消息/上传/SFU 使用 D1 共享限流；静态资源加 CSP/HSTS 等安全头；unfurl 加 Cache API；文件卡片支持预览/元信息/下载。
+- 2026-12-07 群通话：恢复 `worker/sfu.js` 作为 Cloudflare Realtime SFU 代理，`/api/chat/ws` 转发群通话 join/tracks/leave，客户端 `groupCall.js` 发布/订阅 SFU；大群推送在 `worker/push.js` 按 50 人分批。SFU 会话创建与群通话信令已用 3 个真实账号 E2E 验证；实际 WebRTC 媒体未在无头环境验证。
+- 测试：29/29（新增限流、分批推送、SFU 代理、文件元信息）；CI 通过。优化后生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）。
 
 ## 关键决策
 
@@ -51,12 +54,16 @@
 - 默认消息明文存 D1；只有 Secret Chat 是 E2EE。
 - Secret Chat **不存服务端、不存本机**（内存 only），要求双方在线。
 - Secret Chat 用 P-256 ECDH + HKDF-SHA256 + AES-256-GCM；指纹可人工比对。
-- 普通消息在线时走 `/api/chat/ws` 实时推送；断线用 15 秒 HTTP 轮询兜底。
+- 普通消息在线时走 `/api/chat/ws` 实时推送；WS 在线时 120s/60s 慢速兜底，断线 15s 快速兜底，页面隐藏暂停轮询。
+- 1:1 通话 WebRTC P2P；群通话 Cloudflare Realtime SFU，每人一条 SFU 会话，服务端只转发信令和成员/轨道信息。
+- 大群推送按 50 个用户一批调用 DO，避免单次请求过大。
+- 非好友每日一条限制在单条 `INSERT ... SELECT ... WHERE` 中原子判断；登录/发消息/上传/SFU 用 D1 `rate_limits` 共享计数。
+- 静态资源安全头：CSP、HSTS、X-Frame-Options、X-Content-Type-Options、Referrer-Policy、Permissions-Policy。
 - 头像复用文件存储（`profiles.avatar_file_id`），仅登录用户可读。
 - 1:1 通话用 WebRTC + 公共 STUN，无 TURN；信令复用 `/api/secret/ws`，服务端校验好友。
 - 群加入按 `room…` 可见 ID，不需要邀请；非好友限制只作用于 1:1。
 - DO 单实例名从 `chat-room` 改为 `skylark-room`（改名后旧实例里的旧代码不再生效）。
-- 房间模式前后端、旧 SFU/K-Vault/history、Docker 与 v2 加密库已全部删除，只保留账号模式。
+- 房间模式前后端、旧 SFU 计费/K-Vault/history、Docker 与 v2 加密库已全部删除；`worker/sfu.js` 作为群通话代理保留，只服务账号模式的群 SFU。
 
 ## 工作流
 
@@ -82,5 +89,5 @@ npm run deploy
 
 ## 测试现状
 
-- `npm test`：22 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密）。
-- 未覆盖：浏览器 UI 手测、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连。
+- `npm test`：29 个用例（账号哈希/ID 校验、会话/消息校验、好友状态/每日限制、群 ID、Telegram 上传下载、Secret 加密、D1 限流、分批推送、SFU 代理、文件元信息）。
+- 未覆盖：浏览器 UI 手测、真实 WebRTC 媒体（1:1 与群 SFU）、D1 查询的自动化集成测试、Secret Chat 多设备/断线重连；生产 E2E 只验证到信令和 SFU 会话创建。
