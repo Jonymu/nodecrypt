@@ -85,3 +85,10 @@ CREATE TABLE IF NOT EXISTS friendships (
 );
 CREATE INDEX IF NOT EXISTS idx_friendships_peer ON friendships (peer_id, status);
 CREATE INDEX IF NOT EXISTS idx_friendships_user ON friendships (user_id, status);
+
+-- 共享限流：key 为 auth:<ip> / send:<ip> / upload:<ip> 等，单条 UPSERT 原子累加
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);

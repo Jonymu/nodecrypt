@@ -6,28 +6,14 @@
 // Only title/description/site/image come back, cached for a day. Failures
 // return an empty object so the client just skips the card.
 
+import { consumeRateLimit } from './rate-limit.js';
+
 const MAX_BYTES = 200 * 1024;
 const TIMEOUT_MS = 6000;
 
-// 单 isolate 限流：防止 /api/unfurl 被当成免费抓取代理（30 次/分钟/IP）
-// Per-isolate rate limit (30/min/IP); not global, but stops trivial hammering
+// 防止 /api/unfurl 被当成免费抓取代理（30 次/分钟/IP）
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 30;
-const rateBuckets = new Map();
-
-function allowRequest(ip) {
-	const now = Date.now();
-	if (rateBuckets.size > 1000) rateBuckets.clear();
-	const key = ip || 'unknown';
-	const bucket = rateBuckets.get(key);
-	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
-		rateBuckets.set(key, { start: now, count: 1 });
-		return true;
-	}
-	if (bucket.count >= RATE_LIMIT) return false;
-	bucket.count += 1;
-	return true;
-}
 const USER_AGENT = 'Mozilla/5.0 (compatible; SkylarkLinkPreview/1.0; +https://github.com/Jonymu/skylark-chat)';
 
 // 明显的内网/本机地址直接拒绝，避免被当成内网探测工具
@@ -124,15 +110,12 @@ function jsonResponse(data, status = 200) {
 	});
 }
 
-export async function handleUnfurl(request) {
+export async function handleUnfurl(request, env, ctx) {
 	if (request.method !== 'GET' && request.method !== 'HEAD') {
 		return jsonResponse({ error: 'method not allowed' }, 405);
 	}
 	const raw = new URL(request.url).searchParams.get('url');
 	if (!raw) return jsonResponse({ error: 'missing url' }, 400);
-	if (!allowRequest(request.headers.get('CF-Connecting-IP'))) {
-		return jsonResponse({ error: 'rate limited' }, 429);
-	}
 	let target;
 	try {
 		target = new URL(raw);
@@ -146,10 +129,26 @@ export async function handleUnfurl(request) {
 		return jsonResponse({ error: 'blocked host' }, 400);
 	}
 
+	// Cloudflare 不会自动缓存 Worker 响应；这里显式用 Cache API，避免同一
+	// 链接在每次渲染消息时都重新抓一遍。
+	const cacheKeyUrl = new URL(target.toString());
+	cacheKeyUrl.hash = '';
+	const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+	const cacheKey = cache ? new Request('https://skylark-unfurl.internal/?url=' + encodeURIComponent(cacheKeyUrl.toString())) : null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) return hit;
+	}
+
+	const limited = await consumeRateLimit(env, 'unfurl:' + (request.headers.get('CF-Connecting-IP') || 'unknown'), RATE_LIMIT, RATE_WINDOW_MS);
+	if (!limited.allowed) {
+		return jsonResponse({ error: 'rate limited' }, 429);
+	}
+
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 	try {
-		const response = await fetch(target.toString(), {
+		const pageResponse = await fetch(target.toString(), {
 			redirect: 'follow',
 			signal: controller.signal,
 			headers: {
@@ -158,16 +157,16 @@ export async function handleUnfurl(request) {
 				'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
 			}
 		});
-		if (!response.ok) return jsonResponse({});
+		if (!pageResponse.ok) return jsonResponse({});
 		// 跟随跳转后可能落到内网地址，再检查一次
 		// A redirect can land on a private host, check the final one too
 		try {
-			const finalUrl = new URL(response.url);
+			const finalUrl = new URL(pageResponse.url);
 			if (isPrivateHost(finalUrl.hostname)) return jsonResponse({});
 		} catch (error) { /* ignore */ }
-		const type = response.headers.get('content-type') || '';
+		const type = pageResponse.headers.get('content-type') || '';
 		if (type && !/text\/html|application\/xhtml/i.test(type)) return jsonResponse({});
-		const html = await readHead(response);
+		const html = await readHead(pageResponse);
 		const meta = metaMap(html);
 		const titleTag = /<title[^>]*>([\s\S]{0,300}?)<\/title>/i.exec(html);
 		const site = meta['og:site_name'] || target.hostname.replace(/^www\./, '');
@@ -178,7 +177,14 @@ export async function handleUnfurl(request) {
 			description: decodeEntities(meta['og:description'] || meta['twitter:description'] || meta.description || '').slice(0, 220),
 			image: absoluteUrl(meta['og:image'] || meta['twitter:image'] || meta['og:image:url'], target.toString())
 		};
-		return jsonResponse(data);
+		const response = jsonResponse(data);
+		if (cache && cacheKey && data.title) {
+			const put = cache.put(cacheKey, response.clone()).catch((error) => {
+				console.warn('[unfurl] cache put failed', error && (error.message || error));
+			});
+			if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+		}
+		return response;
 	} catch (error) {
 		console.error('[unfurl] failed', error && (error.stack || error.message));
 		return jsonResponse({});

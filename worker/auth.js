@@ -4,12 +4,13 @@
 // 密码 PBKDF2-SHA256 加盐哈希；会话 token 只存 SHA-256，客户端拿 httpOnly cookie。
 // 绑定 DB（D1）才启用。
 
+import { consumeRateLimit } from './rate-limit.js';
+
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000; // Workers WebCrypto 上限 100000
 const COOKIE = 'nc_session';
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 10;
-const authHits = new Map();
 
 function json(data, status = 200, headers = {}) {
 	return new Response(JSON.stringify(data), {
@@ -128,17 +129,9 @@ export async function requireUser(request, env) {
 	return user || null;
 }
 
-function allowAuth(ip) {
-	const now = Date.now();
-	if (authHits.size > 1000) authHits.clear();
-	const bucket = authHits.get(ip);
-	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
-		authHits.set(ip, { start: now, count: 1 });
-		return true;
-	}
-	if (bucket.count >= RATE_LIMIT) return false;
-	bucket.count += 1;
-	return true;
+async function allowAuth(env, ip) {
+	const result = await consumeRateLimit(env, 'auth:' + ip, RATE_LIMIT, RATE_WINDOW_MS);
+	return result.allowed;
 }
 
 async function readJson(request) {
@@ -151,7 +144,7 @@ async function readJson(request) {
 
 async function register(request, env) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
+	if (!(await allowAuth(env, ip))) return json({ error: 'too many attempts, try again later' }, 429);
 	const body = await readJson(request);
 	const handle = normalizeHandle(body && body.handle);
 	if (!handle) return json({ error: 'ID must be 3-32 letters, numbers or underscores' }, 400);
@@ -181,7 +174,7 @@ async function register(request, env) {
 
 async function login(request, env) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-	if (!allowAuth(ip)) return json({ error: 'too many attempts, try again later' }, 429);
+	if (!(await allowAuth(env, ip))) return json({ error: 'too many attempts, try again later' }, 429);
 	const body = await readJson(request);
 	const handle = normalizeHandle(body && body.handle);
 	if (!body || !handle || typeof body.password !== 'string') return json({ error: 'bad credentials' }, 400);
@@ -195,6 +188,8 @@ async function login(request, env) {
 		return json({ error: 'wrong ID or password' }, 401);
 	}
 
+	// 登录时顺手清掉过期会话，避免 sessions 表只增不减。
+	await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(Date.now()).run();
 	const session = await createSession(env, user.id, request);
 	return json({
 		user: { id: user.id, handle: user.handle, display_name: user.display_name, avatar: user.avatar || '' }

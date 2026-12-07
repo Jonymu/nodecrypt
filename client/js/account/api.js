@@ -138,3 +138,24 @@ export async function unfurl(url) {
 	previewCache.set(url, value);
 	return value;
 }
+
+// Cloudflare Realtime SFU：浏览器只跟自己的 Worker 说话，App Secret 不出现。
+export function sfuSession() {
+	return sendJson('/api/sfu/session', 'POST', {});
+}
+
+export function sfuPublish(sessionId, sdp, tracks) {
+	return sendJson('/api/sfu/session/' + encodeURIComponent(sessionId) + '/publish', 'POST', { sdp, tracks });
+}
+
+export function sfuSubscribe(sessionId, tracks) {
+	return sendJson('/api/sfu/session/' + encodeURIComponent(sessionId) + '/subscribe', 'POST', { tracks });
+}
+
+export function sfuRenegotiate(sessionId, sdp) {
+	return sendJson('/api/sfu/session/' + encodeURIComponent(sessionId) + '/renegotiate', 'PUT', { sdp });
+}
+
+export function sfuClose(sessionId, mids) {
+	return sendJson('/api/sfu/session/' + encodeURIComponent(sessionId) + '/close', 'POST', { mids });
+}

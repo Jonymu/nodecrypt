@@ -1,7 +1,8 @@
 // 会话、群与消息 / Chats, groups and messages
 
 import { pushToChatMembers } from './push.js';
-import { areFriends, friendIdSet } from './friends.js';
+import { areFriends } from './friends.js';
+import { consumeRateLimit } from './rate-limit.js';
 //
 // 默认云消息：明文存 D1，成员按 chat_members 鉴权。1:1 Secret Chat 不经过
 // 这里——它不存服务端记录，由客户端单独实现（P3）。
@@ -12,7 +13,6 @@ const GROUP_ID_RE = /^room[a-z0-9_]{3,28}$/;
 const GROUP_ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 120;
-const sendHits = new Map();
 
 function json(data, status = 200) {
 	return new Response(JSON.stringify(data), {
@@ -59,7 +59,15 @@ export function normalizeFileBody(value) {
 	const size = Number(data.size);
 	const mime = String(data.mime || '').slice(0, 100);
 	if (!name || !Number.isFinite(size) || size <= 0) return null;
-	return { fileId: String(data.fileId), name, size, mime };
+	const out = { fileId: String(data.fileId), name, size, mime };
+	// 可选媒体元信息，用来在加载前占位、显示时长/尺寸；客户端提交，仅做范围校验。
+	const width = Number(data.width);
+	const height = Number(data.height);
+	const duration = Number(data.duration);
+	if (Number.isFinite(width) && width > 0 && width <= 10000) out.width = Math.round(width);
+	if (Number.isFinite(height) && height > 0 && height <= 10000) out.height = Math.round(height);
+	if (Number.isFinite(duration) && duration > 0 && duration <= 24 * 60 * 60) out.duration = Math.round(duration * 100) / 100;
+	return out;
 }
 
 export function clampLimit(value, fallback = 50, max = 100) {
@@ -68,17 +76,9 @@ export function clampLimit(value, fallback = 50, max = 100) {
 	return Math.min(Math.floor(limit), max);
 }
 
-function allowSend(ip) {
-	const now = Date.now();
-	if (sendHits.size > 1000) sendHits.clear();
-	const bucket = sendHits.get(ip);
-	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
-		sendHits.set(ip, { start: now, count: 1 });
-		return true;
-	}
-	if (bucket.count >= RATE_LIMIT) return false;
-	bucket.count += 1;
-	return true;
+async function allowSend(env, ip) {
+	const result = await consumeRateLimit(env, 'send:' + ip, RATE_LIMIT, RATE_WINDOW_MS);
+	return result.allowed;
 }
 
 async function membership(env, chatId, userId) {
@@ -103,7 +103,20 @@ export function messageGate({ chatType, isFriend, kind, sentToday, limit = 1 }) 
 	return null;
 }
 
-async function chatSummary(env, chatId, userId, friendSet = null) {
+function messagePreview(kind, body) {
+	let preview = String(body || '');
+	if (kind === 'file') {
+		try {
+			const file = JSON.parse(body);
+			preview = '📎 ' + (file.name || '文件');
+		} catch (error) {
+			preview = '📎 文件';
+		}
+	}
+	return preview.slice(0, 120);
+}
+
+async function chatSummary(env, chatId, userId) {
 	const chat = await env.DB.prepare(
 		'SELECT id, type, title, created_at, group_handle FROM chats WHERE id = ?'
 	).bind(chatId).first();
@@ -114,20 +127,8 @@ async function chatSummary(env, chatId, userId, friendSet = null) {
 	).bind(chatId).first();
 	const peer = chat.type === 'direct' ? await peerOf(env, chatId, userId) : null;
 	const friend = chat.type === 'direct'
-		? (peer ? (friendSet ? friendSet.has(peer.id) : await areFriends(env, userId, peer.id)) : false)
+		? (peer ? await areFriends(env, userId, peer.id) : false)
 		: true;
-	let preview = '';
-	if (last) {
-		preview = String(last.body || '');
-		if (last.kind === 'file') {
-			try {
-				const file = JSON.parse(last.body);
-				preview = '📎 ' + (file.name || '文件');
-			} catch (error) {
-				preview = '📎 文件';
-			}
-		}
-	}
 	return {
 		id: chat.id,
 		type: chat.type,
@@ -136,7 +137,7 @@ async function chatSummary(env, chatId, userId, friendSet = null) {
 		friend,
 		groupId: chat.type === 'group' ? (chat.group_handle || '') : '',
 		createdAt: chat.created_at,
-		lastMessage: last ? { body: preview.slice(0, 120), createdAt: last.created_at } : null
+		lastMessage: last ? { body: messagePreview(last.kind, last.body), createdAt: last.created_at } : null
 	};
 }
 
@@ -227,20 +228,46 @@ async function createGroup(env, user, body) {
 	return { chat: await chatSummary(env, chatId, user.id), status: 201 };
 }
 
+// 一次查询取回会话、对方资料、好友状态和最后一条消息，避免每个会话
+// 再发 3-4 条 SQL（100 个会话会放大成几百次 D1 查询）。
 async function listChats(env, user) {
 	const rows = await env.DB.prepare(
-		'SELECT c.id, c.type, c.title, c.created_at, ' +
-		'(SELECT created_at FROM messages m WHERE m.chat_id = c.id AND m.deleted = 0 ORDER BY m.created_at DESC LIMIT 1) AS last_at ' +
-		'FROM chats c JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ? ' +
-		'ORDER BY COALESCE(last_at, c.created_at) DESC LIMIT 100'
-	).bind(user.id).all();
-	const friendSet = await friendIdSet(env, user.id);
-	const chats = [];
-	for (const row of rows.results || []) {
-		const summary = await chatSummary(env, row.id, user.id, friendSet);
-		if (summary) chats.push(summary);
-	}
-	return chats;
+		'SELECT c.id, c.type, c.title, c.created_at, c.group_handle, ' +
+		'peer.id AS peer_id, peer.handle AS peer_handle, peer.display_name AS peer_name, ' +
+		"COALESCE(pp.avatar_file_id, '') AS peer_avatar, " +
+		"CASE WHEN c.type <> 'direct' THEN 1 " +
+		'WHEN EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.peer_id = peer.id AND f.status = \'accepted\') THEN 1 ' +
+		'ELSE 0 END AS is_friend, ' +
+		'lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at ' +
+		'FROM chats c ' +
+		'JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = ? ' +
+		"LEFT JOIN chat_members pm ON pm.chat_id = c.id AND pm.user_id <> ? AND c.type = 'direct' " +
+		'LEFT JOIN users peer ON peer.id = pm.user_id ' +
+		'LEFT JOIN profiles pp ON pp.user_id = peer.id ' +
+		'LEFT JOIN messages lm ON lm.id = (' +
+		'  SELECT m.id FROM messages m WHERE m.chat_id = c.id AND m.deleted = 0 ' +
+		'  ORDER BY m.created_at DESC LIMIT 1' +
+		') ' +
+		'ORDER BY COALESCE(lm.created_at, c.created_at) DESC LIMIT 100'
+	).bind(user.id, user.id, user.id).all();
+	return (rows.results || []).map((row) => {
+		const peer = row.peer_id ? {
+			id: row.peer_id,
+			handle: row.peer_handle,
+			display_name: row.peer_name,
+			avatar: row.peer_avatar || ''
+		} : null;
+		return {
+			id: row.id,
+			type: row.type,
+			title: row.type === 'direct' ? (peer && (peer.display_name || peer.handle)) || 'Direct chat' : row.title,
+			peer,
+			friend: Boolean(row.is_friend),
+			groupId: row.type === 'group' ? (row.group_handle || '') : '',
+			createdAt: row.created_at,
+			lastMessage: row.last_at ? { body: messagePreview(row.last_kind, row.last_body), createdAt: row.last_at } : null
+		};
+	});
 }
 
 async function listMessages(env, chatId, before, after, limit) {
@@ -250,15 +277,20 @@ async function listMessages(env, chatId, before, after, limit) {
 			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at > ? ' +
 			'ORDER BY m.created_at ASC LIMIT ?'
-		).bind(chatId, after, limit).all()
+		).bind(chatId, after, limit + 1).all()
 		: await env.DB.prepare(
 			"SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle, COALESCE(p.avatar_file_id, '') AS sender_avatar " +
 			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
 			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
 			'ORDER BY m.created_at DESC LIMIT ?'
-		).bind(chatId, before, limit).all();
+		).bind(chatId, before, limit + 1).all();
 	const messages = (rows.results || []).slice();
 	if (!(after > 0)) messages.reverse();
+	const hasMore = messages.length > limit;
+	if (hasMore) {
+		if (after > 0) messages.length = limit;
+		else messages.splice(0, messages.length - limit);
+	}
 	const mapped = messages.map((row) => ({
 		id: row.id,
 		chatId: row.chat_id,
@@ -270,29 +302,23 @@ async function listMessages(env, chatId, before, after, limit) {
 		body: row.body,
 		createdAt: row.created_at
 	}));
-	return mapped;
+	return { messages: mapped, hasMore };
 }
 
 async function sendMessage(env, chatId, user, body, request) {
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-	if (!allowSend(ip)) return { error: 'too many messages, slow down', status: 429 };
+	if (!(await allowSend(env, ip))) return { error: 'too many messages, slow down', status: 429 };
 	const kind = body && body.kind === 'file' ? 'file' : 'text';
 
 	const chat = await env.DB.prepare('SELECT type FROM chats WHERE id = ?').bind(chatId).first();
 	if (!chat) return { error: 'not found', status: 404 };
+	let restricted = false;
 	if (chat.type === 'direct') {
 		const peer = await peerOf(env, chatId, user.id);
 		const friend = peer ? await areFriends(env, user.id, peer.id) : false;
-		let sentToday = 0;
-		if (!friend) {
-			const row = await env.DB.prepare(
-				'SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND sender_id = ? AND created_at > ? AND deleted = 0'
-			).bind(chatId, user.id, Date.now() - 24 * 60 * 60 * 1000).first();
-			sentToday = Number(row && row.n) || 0;
-		}
-		const gate = messageGate({ chatType: chat.type, isFriend: friend, kind, sentToday });
+		const gate = messageGate({ chatType: chat.type, isFriend: friend, kind, sentToday: 0 });
 		if (gate === 'friend_required') return { error: 'friend_required', status: 403 };
-		if (gate === 'daily_limit') return { error: 'daily_limit', status: 403 };
+		restricted = !friend;
 	}
 
 	let text = '';
@@ -309,9 +335,22 @@ async function sendMessage(env, chatId, user, body, request) {
 	}
 	const id = crypto.randomUUID();
 	const now = Date.now();
-	await env.DB.prepare(
-		'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-	).bind(id, chatId, user.id, kind, text, now).run();
+	if (restricted) {
+		// 非好友 1:1：把“今天是否已发过”并进 INSERT 的 WHERE，单条语句原子执行，
+		// 避免 COUNT 与 INSERT 之间的并发窗口让人一次发出多条。
+		const result = await env.DB.prepare(
+			'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) ' +
+			'SELECT ?, ?, ?, ?, ?, ? ' +
+			'WHERE (SELECT COUNT(*) FROM messages WHERE chat_id = ? AND sender_id = ? AND created_at > ? AND deleted = 0) < 1'
+		).bind(id, chatId, user.id, kind, text, now, chatId, user.id, now - 24 * 60 * 60 * 1000).run();
+		if (!result.meta || !result.meta.changes) {
+			return { error: 'daily_limit', status: 403 };
+		}
+	} else {
+		await env.DB.prepare(
+			'INSERT INTO messages (id, chat_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+		).bind(id, chatId, user.id, kind, text, now).run();
+	}
 	const message = {
 		id, chatId, senderId: user.id, senderName: user.display_name,
 		senderHandle: user.handle, kind, body: text, createdAt: now
@@ -448,8 +487,8 @@ export async function handleChats(request, env, url, user) {
 				const before = Number(url.searchParams.get('before')) || Date.now() + 1;
 				const after = Number(url.searchParams.get('after')) || 0;
 				const limit = clampLimit(url.searchParams.get('limit'));
-				const messages = await listMessages(env, chatId, before, after, limit);
-				return json({ messages, hasMore: messages.length === limit });
+				const result = await listMessages(env, chatId, before, after, limit);
+				return json(result);
 			}
 			if (request.method === 'POST') {
 				const body = await request.json().catch(() => null);

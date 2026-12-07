@@ -8,7 +8,8 @@ import {
 	initSecret, closeSecret, getSecretSessions, startSecret, sendSecretMessage, sendSecretSignal
 } from './secret.js';
 import { initChatSocket, closeChatSocket } from './chatSocket.js';
-import { initCall, startCall } from './call.js';
+import { initCall, startCall, isCallBusy } from './call.js';
+import { initGroupCall, startGroupCall, isGroupCallBusy, handleGroupCallEvent } from './groupCall.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -24,6 +25,9 @@ const state = {
 	chatTimer: null,
 	messageTimer: null,
 	polling: false,
+	socketConnected: false,
+	hasOlder: false,
+	loadingOlder: false,
 	selected: new Map(),
 	friends: [],
 	requests: { incoming: [], outgoing: [] },
@@ -57,6 +61,7 @@ const els = {
 	callAudio: $('#call-audio'),
 	callVideo: $('#call-video'),
 	messages: $('#messages'),
+	loadOlder: $('#load-older'),
 	composer: $('#composer'),
 	input: $('#message-input'),
 	back: $('#back'),
@@ -89,7 +94,11 @@ const els = {
 	settingsSave: $('#settings-save'),
 	settingsError: $('#settings-error'),
 	avatarPicker: $('#avatar-picker'),
-	avatarInput: $('#avatar-input')
+	avatarInput: $('#avatar-input'),
+	mediaViewer: $('#media-viewer'),
+	mediaViewerStage: $('#media-viewer-stage'),
+	mediaViewerDownload: $('#media-viewer-download'),
+	mediaViewerClose: $('#media-viewer-close')
 };
 
 function setAuthError(message) {
@@ -120,6 +129,14 @@ function friendlyError(error) {
 	if (code === 'group id must be room + 3-28 chars' || code === 'group id must start with room') return '群 ID 必须以 room 开头，长度 4–32 位';
 	if (code === 'failed to allocate group id') return '群 ID 生成失败，请重试';
 	return code || '操作失败';
+}
+
+function setEmpty(target, text) {
+	target.innerHTML = '';
+	const div = document.createElement('div');
+	div.className = 'empty';
+	div.textContent = text;
+	target.appendChild(div);
 }
 
 function initial(name) {
@@ -166,6 +183,7 @@ function showApp() {
 		getPeer: (id) => state.friends.find((friend) => friend.id === id) || null,
 		toast
 	});
+	initGroupCall({ toast });
 	api.fileConfig().then((config) => {
 		if (config && config.maxBytes > 0) state.maxFileBytes = config.maxBytes;
 	}).catch(() => {});
@@ -299,10 +317,11 @@ function updateChatHeader(chat) {
 	els.chatTitle.textContent = chat.type === 'group' ? '# ' + chat.title : chat.title;
 	els.chatSub.textContent = chatSubtitle(chat);
 	const direct = chat.type === 'direct' && chat.peer;
+	const group = chat.type === 'group';
 	els.addFriend.classList.toggle('hidden', !(direct && chat.friend === false));
-	els.callAudio.classList.toggle('hidden', !direct);
-	els.callVideo.classList.toggle('hidden', !direct);
-	state.canCall = Boolean(direct && chat.friend);
+	els.callAudio.classList.toggle('hidden', !(direct || group));
+	els.callVideo.classList.toggle('hidden', !(direct || group));
+	state.canCall = Boolean(group || (direct && chat.friend));
 }
 
 function formatSize(bytes) {
@@ -310,6 +329,78 @@ function formatSize(bytes) {
 	if (size < 1024) return size + ' B';
 	if (size < 1024 * 1024) return (size / 1024).toFixed(1) + ' KB';
 	return (size / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function fileKind(mime, name) {
+	const type = String(mime || '').toLowerCase();
+	if (/^image\//.test(type)) return 'image';
+	if (/^video\//.test(type)) return 'video';
+	if (/^audio\//.test(type)) return 'audio';
+	if (type === 'application/pdf' || /\.pdf$/i.test(name || '')) return 'pdf';
+	if (/^text\//.test(type)) return 'text';
+	return 'file';
+}
+
+function mimeLabel(mime) {
+	const type = String(mime || '').toLowerCase();
+	if (!type) return '文件';
+	if (type === 'application/pdf') return 'PDF';
+	if (/^image\//.test(type)) return '图片';
+	if (/^video\//.test(type)) return '视频';
+	if (/^audio\//.test(type)) return '音频';
+	if (/^text\//.test(type)) return '文本';
+	if (/zip|compressed|tar|rar|7z/.test(type)) return '压缩包';
+	return type;
+}
+
+function formatDuration(seconds) {
+	const total = Math.round(Number(seconds) || 0);
+	if (!total) return '';
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const secs = total % 60;
+	if (hours) return hours + ':' + String(minutes).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+	return minutes + ':' + String(secs).padStart(2, '0');
+}
+
+function fileMetaText(data) {
+	const parts = [formatSize(data.size), mimeLabel(data.mime)];
+	if (data.width && data.height) parts.push(data.width + '×' + data.height);
+	const duration = formatDuration(data.duration);
+	if (duration) parts.push(duration);
+	return parts.join(' · ');
+}
+
+function downloadUrl(fileId) {
+	return '/api/files/' + encodeURIComponent(fileId) + '?download=1';
+}
+
+function openMediaViewer(url, name, kind, fileId) {
+	if (!els.mediaViewer) return;
+	const stage = els.mediaViewerStage;
+	stage.innerHTML = '';
+	if (kind === 'video') {
+		const video = document.createElement('video');
+		video.src = url;
+		video.controls = true;
+		video.autoplay = true;
+		video.playsInline = true;
+		stage.appendChild(video);
+	} else {
+		const img = document.createElement('img');
+		img.src = url;
+		img.alt = name || '';
+		stage.appendChild(img);
+	}
+	els.mediaViewerDownload.href = downloadUrl(fileId);
+	els.mediaViewerDownload.setAttribute('download', name || 'file');
+	els.mediaViewer.classList.remove('hidden');
+}
+
+function closeMediaViewer() {
+	if (!els.mediaViewer) return;
+	els.mediaViewer.classList.add('hidden');
+	els.mediaViewerStage.innerHTML = '';
 }
 
 function fileContent(message) {
@@ -322,35 +413,88 @@ function fileContent(message) {
 		return wrap;
 	}
 	const url = '/api/files/' + encodeURIComponent(data.fileId);
-	const mime = String(data.mime || '');
-	if (/^image\//i.test(mime)) {
+	const kind = fileKind(data.mime, data.name);
+	const name = data.name || '文件';
+
+	if (kind === 'image') {
+		const thumb = document.createElement('button');
+		thumb.type = 'button';
+		thumb.className = 'file-thumb';
+		thumb.title = '点击预览';
 		const img = document.createElement('img');
 		img.src = url;
-		img.alt = data.name || 'image';
+		img.alt = name;
 		img.loading = 'lazy';
-		wrap.appendChild(img);
-	} else if (/^video\//i.test(mime)) {
+		if (data.width && data.height) thumb.style.aspectRatio = data.width + ' / ' + data.height;
+		thumb.appendChild(img);
+		thumb.addEventListener('click', () => openMediaViewer(url, name, 'image', data.fileId));
+		wrap.appendChild(thumb);
+	} else if (kind === 'video') {
 		const video = document.createElement('video');
 		video.src = url;
 		video.controls = true;
+		video.playsInline = true;
 		video.preload = 'metadata';
+		video.className = 'file-video';
+		if (data.width && data.height) video.style.aspectRatio = data.width + ' / ' + data.height;
 		wrap.appendChild(video);
-	} else if (/^audio\//i.test(mime)) {
+	} else if (kind === 'audio') {
 		const audio = document.createElement('audio');
 		audio.src = url;
 		audio.controls = true;
+		audio.preload = 'metadata';
 		wrap.appendChild(audio);
 	}
-	const link = document.createElement('a');
-	link.href = url;
-	link.target = '_blank';
-	link.rel = 'noopener noreferrer';
-	link.textContent = data.name || '文件';
-	const meta = document.createElement('span');
+
+	const card = document.createElement('div');
+	card.className = 'file-card';
+
+	if (kind !== 'image' && kind !== 'video' && kind !== 'audio') {
+		const icon = document.createElement('span');
+		icon.className = 'file-icon';
+		icon.textContent = kind === 'pdf' ? '📕' : kind === 'text' ? '📃' : '📎';
+		card.appendChild(icon);
+	}
+
+	const info = document.createElement('div');
+	info.className = 'file-info';
+	const title = document.createElement('div');
+	title.className = 'file-name';
+	title.textContent = name;
+	const meta = document.createElement('div');
 	meta.className = 'file-meta';
-	meta.textContent = formatSize(data.size) + (data.mime ? ' · ' + data.mime : '');
-	wrap.appendChild(link);
-	wrap.appendChild(meta);
+	meta.textContent = fileMetaText(data);
+	info.appendChild(title);
+	info.appendChild(meta);
+	card.appendChild(info);
+
+	const actions = document.createElement('div');
+	actions.className = 'file-actions';
+	if (kind === 'image') {
+		const preview = document.createElement('button');
+		preview.type = 'button';
+		preview.className = 'file-btn';
+		preview.textContent = '预览';
+		preview.addEventListener('click', () => openMediaViewer(url, name, 'image', data.fileId));
+		actions.appendChild(preview);
+	} else if (kind === 'pdf') {
+		const open = document.createElement('a');
+		open.className = 'file-btn';
+		open.href = url;
+		open.target = '_blank';
+		open.rel = 'noopener noreferrer';
+		open.textContent = '打开';
+		actions.appendChild(open);
+	}
+	const download = document.createElement('a');
+	download.className = 'file-btn primary';
+	download.href = downloadUrl(data.fileId);
+	download.setAttribute('download', name);
+	download.rel = 'noopener noreferrer';
+	download.textContent = '下载';
+	actions.appendChild(download);
+	card.appendChild(actions);
+	wrap.appendChild(card);
 	return wrap;
 }
 
@@ -448,6 +592,41 @@ function renderMessages() {
 	els.messages.innerHTML = '';
 	for (const message of state.messages) appendMessage(message, false);
 	els.messages.scrollTop = els.messages.scrollHeight;
+	updateLoadOlder();
+}
+
+function updateLoadOlder() {
+	if (!els.loadOlder) return;
+	els.loadOlder.classList.toggle('hidden', !state.hasOlder || !state.active || Boolean(state.activeSecret));
+}
+
+async function loadOlderMessages() {
+	if (!state.active || state.activeSecret || state.loadingOlder || !state.hasOlder) return;
+	const oldest = state.messages[0];
+	if (!oldest) return;
+	state.loadingOlder = true;
+	els.loadOlder.textContent = '加载中…';
+	try {
+		const data = await api.messages(state.active.id, { before: oldest.createdAt, limit: 50 });
+		const seen = new Set(state.messages.map((message) => message.id));
+		const older = (data.messages || []).filter((message) => !seen.has(message.id));
+		state.hasOlder = Boolean(data.hasMore) && older.length > 0;
+		if (older.length) {
+			const previousHeight = els.messages.scrollHeight;
+			const previousTop = els.messages.scrollTop;
+			state.messages = older.concat(state.messages);
+			const fragment = document.createDocumentFragment();
+			for (const message of older) fragment.appendChild(messageElement(message));
+			els.messages.insertBefore(fragment, els.messages.firstChild);
+			els.messages.scrollTop = els.messages.scrollHeight - previousHeight + previousTop;
+		}
+	} catch (error) {
+		toast('加载历史失败：' + friendlyError(error));
+	} finally {
+		state.loadingOlder = false;
+		els.loadOlder.textContent = '加载更早消息';
+		updateLoadOlder();
+	}
 }
 
 function stopPolling() {
@@ -457,10 +636,22 @@ function stopPolling() {
 	state.messageTimer = null;
 }
 
+// WebSocket 在线时只保留慢速兜底；页面隐藏时完全停掉 HTTP 轮询。
 function startPolling() {
 	stopPolling();
-	state.chatTimer = setInterval(loadChats, 15000);
-	state.messageTimer = setInterval(pollMessages, 15000);
+	if (document.hidden) return;
+	const connected = state.socketConnected;
+	state.chatTimer = setInterval(loadChats, connected ? 120000 : 15000);
+	state.messageTimer = setInterval(pollMessages, connected ? 60000 : 15000);
+}
+
+let chatsRefreshTimer = null;
+function scheduleChatsRefresh() {
+	if (chatsRefreshTimer) clearTimeout(chatsRefreshTimer);
+	chatsRefreshTimer = setTimeout(() => {
+		chatsRefreshTimer = null;
+		loadChats();
+	}, 250);
 }
 
 async function pollMessages() {
@@ -542,6 +733,9 @@ async function openChat(chat) {
 	els.attachFile.classList.remove('hidden');
 	state.messages = [];
 	state.lastAt = 0;
+	state.hasOlder = false;
+	state.loadingOlder = false;
+	updateLoadOlder();
 	renderChatList();
 
 	try {
@@ -555,6 +749,7 @@ async function openChat(chat) {
 	try {
 		const data = await api.messages(chat.id, { limit: 50 });
 		state.messages = data.messages || [];
+		state.hasOlder = Boolean(data.hasMore);
 		state.lastAt = state.messages.length ? state.messages[state.messages.length - 1].createdAt : Date.now();
 		renderMessages();
 	} catch (error) {
@@ -572,6 +767,39 @@ function closeChat() {
 	stopPolling();
 }
 
+function probeMedia(file) {
+	const type = String(file.type || '');
+	if (!/^(image|video)\//.test(type)) return Promise.resolve({});
+	return new Promise((resolve) => {
+		const url = URL.createObjectURL(file);
+		let settled = false;
+		const finish = (meta) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			URL.revokeObjectURL(url);
+			resolve(meta || {});
+		};
+		const timer = setTimeout(() => finish({}), 4000);
+		if (/^image\//.test(type)) {
+			const img = new Image();
+			img.onload = () => finish({ width: img.naturalWidth, height: img.naturalHeight });
+			img.onerror = () => finish({});
+			img.src = url;
+		} else {
+			const video = document.createElement('video');
+			video.preload = 'metadata';
+			video.onloadedmetadata = () => finish({
+				width: video.videoWidth,
+				height: video.videoHeight,
+				duration: Number.isFinite(video.duration) ? video.duration : undefined
+			});
+			video.onerror = () => finish({});
+			video.src = url;
+		}
+	});
+}
+
 async function uploadFiles(files) {
 	if (!files || !files.length) return;
 	if (state.activeSecret) { toast('Secret Chat 暂不支持文件'); return; }
@@ -587,12 +815,14 @@ async function uploadFiles(files) {
 		}
 		try {
 			toast('正在上传 ' + file.name + '…');
+			const meta = await probeMedia(file);
 			const data = await api.uploadFile(file);
 			const body = JSON.stringify({
 				fileId: data.file.id,
 				name: data.file.name,
 				size: data.file.size,
-				mime: data.file.mime
+				mime: data.file.mime,
+				...meta
 			});
 			const sent = await api.sendMessage(state.active.id, body, 'file');
 			pushMessage(sent.message);
@@ -757,7 +987,7 @@ async function searchUsers(query, target) {
 		}
 	} catch (error) {
 		if (seq !== state.seq.direct) return;
-		target.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+		setEmpty(target, '搜索失败：' + friendlyError(error));
 	}
 }
 
@@ -907,7 +1137,7 @@ async function searchFriends(query) {
 		}
 	} catch (error) {
 		if (seq !== state.seq.friend) return;
-		els.friendResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+		setEmpty(els.friendResults, '搜索失败：' + friendlyError(error));
 	}
 }
 
@@ -931,7 +1161,7 @@ async function groupSearchUsers(query) {
 		}
 	} catch (error) {
 		if (seq !== state.seq.group) return;
-		els.groupResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+		setEmpty(els.groupResults, '搜索失败：' + friendlyError(error));
 	}
 }
 
@@ -1031,7 +1261,7 @@ async function searchGroups(query) {
 			els.groupJoinResults.appendChild(row);
 		}
 	} catch (error) {
-		els.groupJoinResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+		setEmpty(els.groupJoinResults, '搜索失败：' + friendlyError(error));
 	}
 }
 
@@ -1059,7 +1289,7 @@ async function searchSecretUsers(query) {
 		}
 	} catch (error) {
 		if (seq !== state.seq.secret) return;
-		els.secretResults.innerHTML = '<div class="empty">搜索失败：' + friendlyError(error) + '</div>';
+		setEmpty(els.secretResults, '搜索失败：' + friendlyError(error));
 	}
 }
 
@@ -1118,9 +1348,22 @@ async function onAvatarPicked(file) {
 }
 
 function callPeer(video) {
-	if (!state.active || state.active.type !== 'direct') return;
+	if (!state.active) return;
+	if (state.active.type === 'group') {
+		if (isCallBusy() || isGroupCallBusy()) {
+			toast('已有通话进行中');
+			return;
+		}
+		startGroupCall(state.active, video);
+		return;
+	}
+	if (state.active.type !== 'direct') return;
 	if (!state.canCall) {
 		toast('先加好友才能通话');
+		return;
+	}
+	if (isGroupCallBusy()) {
+		toast('已有通话进行中');
 		return;
 	}
 	startCall(state.active.peer, video);
@@ -1197,6 +1440,11 @@ function bindEvents() {
 		clearTimeout(state.secretTimer);
 		state.secretTimer = setTimeout(() => searchSecretUsers(els.secretSearch.value), 240);
 	});
+	els.loadOlder.addEventListener('click', loadOlderMessages);
+	els.mediaViewerClose.addEventListener('click', closeMediaViewer);
+	els.mediaViewer.addEventListener('click', (event) => {
+		if (event.target === els.mediaViewer) closeMediaViewer();
+	});
 	els.attachFile.addEventListener('click', () => els.fileInput.click());
 	els.fileInput.addEventListener('change', async () => {
 		const files = Array.from(els.fileInput.files || []);
@@ -1250,6 +1498,7 @@ function bindEvents() {
 	});
 	document.addEventListener('keydown', (event) => {
 		if (event.key !== 'Escape') return;
+		if (!els.mediaViewer.classList.contains('hidden')) return closeMediaViewer();
 		if (!els.settingsModal.classList.contains('hidden')) return closeSettings();
 		if (!els.modal.classList.contains('hidden')) return closeModal();
 	});
@@ -1258,11 +1507,15 @@ function bindEvents() {
 window.addEventListener('chat:event', (event) => {
 	const data = event.detail;
 	if (!data) return;
+	if (data.type.startsWith('group-call-')) {
+		handleGroupCallEvent(data);
+		return;
+	}
 	if (data.type === 'message' && data.message) {
 		if (state.active && !state.activeSecret && state.active.id === data.message.chatId) {
 			pushMessage(data.message);
 		}
-		loadChats();
+		scheduleChatsRefresh();
 		return;
 	}
 	if (data.type === 'friend') {
@@ -1272,11 +1525,20 @@ window.addEventListener('chat:event', (event) => {
 		if (data.event === 'accepted') toast('好友申请已通过');
 		return;
 	}
-	if (data.type === 'update') loadChats();
+	if (data.type === 'update') scheduleChatsRefresh();
 });
 
 window.addEventListener('chat:status', (event) => {
-	if (!event.detail || !event.detail.connected) return;
+	state.socketConnected = Boolean(event.detail && event.detail.connected);
+	startPolling();
+	if (!state.socketConnected) return;
+	loadChats();
+	if (state.active && !state.activeSecret) pollMessages();
+});
+
+document.addEventListener('visibilitychange', () => {
+	startPolling();
+	if (document.hidden) return;
 	loadChats();
 	if (state.active && !state.activeSecret) pollMessages();
 });

@@ -12,11 +12,11 @@ import {
 	telegramMaxBytes,
 	telegramUpload
 } from './telegram.js';
+import { consumeRateLimit } from './rate-limit.js';
 
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT = 20;
-const uploadHits = new Map();
 
 function json(data, status = 200) {
 	return new Response(JSON.stringify(data), {
@@ -41,17 +41,9 @@ function formatMb(bytes) {
 	return Math.round(bytes / (1024 * 1024)) + 'MB';
 }
 
-function allowUpload(ip) {
-	const now = Date.now();
-	if (uploadHits.size > 1000) uploadHits.clear();
-	const bucket = uploadHits.get(ip);
-	if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
-		uploadHits.set(ip, { start: now, count: 1 });
-		return true;
-	}
-	if (bucket.count >= RATE_LIMIT) return false;
-	bucket.count += 1;
-	return true;
+async function allowUpload(env, ip) {
+	const result = await consumeRateLimit(env, 'upload:' + ip, RATE_LIMIT, RATE_WINDOW_MS);
+	return result.allowed;
 }
 
 function safeName(name) {
@@ -63,7 +55,7 @@ async function upload(request, env, user) {
 	if (!storage) return json({ error: 'file storage is not configured' }, 503);
 	const maxBytes = maxBytesOf(env, storage);
 	const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-	if (!allowUpload(ip)) return json({ error: 'too many uploads, try again later' }, 429);
+	if (!(await allowUpload(env, ip))) return json({ error: 'too many uploads, try again later' }, 429);
 
 	let form = null;
 	try {
@@ -110,12 +102,13 @@ async function upload(request, env, user) {
 	}, 201);
 }
 
-function disposition(mime, name) {
-	const inline = /^(image|video|audio)\//i.test(mime) || mime === 'application/pdf';
+function disposition(mime, name, forceDownload = false) {
+	const inline = !forceDownload && (/^(image|video|audio)\//i.test(mime) || mime === 'application/pdf');
 	return (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(name);
 }
 
 async function download(request, env, id) {
+	const forceDownload = new URL(request.url).searchParams.get('download') === '1';
 	const row = await env.DB.prepare(
 		'SELECT id, name, size, mime, storage, storage_key FROM files WHERE id = ?'
 	).bind(id).first();
@@ -131,7 +124,7 @@ async function download(request, env, id) {
 		if (!upstream) return json({ error: 'file is no longer available on telegram' }, 404);
 		const headers = new Headers();
 		headers.set('content-type', mime);
-		headers.set('content-disposition', disposition(mime, row.name));
+		headers.set('content-disposition', disposition(mime, row.name, forceDownload));
 		headers.set('cache-control', 'private, max-age=3600');
 		headers.set('x-content-type-options', 'nosniff');
 		const length = upstream.headers.get('content-length');
@@ -160,7 +153,7 @@ async function download(request, env, id) {
 	const headers = {
 		'content-type': mime,
 		'content-length': String(row.size),
-		'content-disposition': disposition(mime, row.name),
+		'content-disposition': disposition(mime, row.name, forceDownload),
 		'cache-control': 'private, max-age=3600',
 		'x-content-type-options': 'nosniff'
 	};
