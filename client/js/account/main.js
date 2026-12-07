@@ -22,6 +22,7 @@ const state = {
 	activeSecret: null,
 	messages: [],
 	lastAt: 0,
+	lastId: '',
 	chatTimer: null,
 	messageTimer: null,
 	polling: false,
@@ -583,7 +584,11 @@ function appendMessage(message, scroll = true) {
 function pushMessage(message, scroll = true) {
 	if (!message || state.messages.some((item) => item.id === message.id)) return false;
 	state.messages.push(message);
-	state.lastAt = Math.max(state.lastAt, message.createdAt || 0);
+	const createdAt = message.createdAt || 0;
+	if (createdAt > state.lastAt || (createdAt === state.lastAt && String(message.id) > String(state.lastId))) {
+		state.lastAt = createdAt;
+		state.lastId = message.id;
+	}
 	appendMessage(message, scroll);
 	return true;
 }
@@ -607,7 +612,7 @@ async function loadOlderMessages() {
 	state.loadingOlder = true;
 	els.loadOlder.textContent = '加载中…';
 	try {
-		const data = await api.messages(state.active.id, { before: oldest.createdAt, limit: 50 });
+		const data = await api.messages(state.active.id, { before: oldest.createdAt, beforeId: oldest.id, limit: 50 });
 		const seen = new Set(state.messages.map((message) => message.id));
 		const older = (data.messages || []).filter((message) => !seen.has(message.id));
 		state.hasOlder = Boolean(data.hasMore) && older.length > 0;
@@ -658,7 +663,7 @@ async function pollMessages() {
 	if (!state.active || state.activeSecret || state.polling) return;
 	state.polling = true;
 	try {
-		const data = await api.messages(state.active.id, { after: state.lastAt, limit: 100 });
+		const data = await api.messages(state.active.id, { after: state.lastAt, afterId: state.lastId, limit: 100 });
 		for (const message of data.messages || []) pushMessage(message);
 	} catch (error) {
 		console.warn('[account] poll failed', error);
@@ -733,6 +738,7 @@ async function openChat(chat) {
 	els.attachFile.classList.remove('hidden');
 	state.messages = [];
 	state.lastAt = 0;
+	state.lastId = '';
 	state.hasOlder = false;
 	state.loadingOlder = false;
 	updateLoadOlder();
@@ -750,7 +756,9 @@ async function openChat(chat) {
 		const data = await api.messages(chat.id, { limit: 50 });
 		state.messages = data.messages || [];
 		state.hasOlder = Boolean(data.hasMore);
-		state.lastAt = state.messages.length ? state.messages[state.messages.length - 1].createdAt : Date.now();
+		const last = state.messages[state.messages.length - 1];
+		state.lastAt = last ? last.createdAt : Date.now();
+		state.lastId = last ? last.id : '';
 		renderMessages();
 	} catch (error) {
 		console.warn('[account] messages failed', error);

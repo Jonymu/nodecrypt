@@ -270,20 +270,20 @@ async function listChats(env, user) {
 	});
 }
 
-async function listMessages(env, chatId, before, after, limit) {
+async function listMessages(env, chatId, before, after, limit, beforeId = '', afterId = '') {
 	const rows = after > 0
 		? await env.DB.prepare(
 			"SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle, COALESCE(p.avatar_file_id, '') AS sender_avatar " +
 			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
-			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at > ? ' +
-			'ORDER BY m.created_at ASC LIMIT ?'
-		).bind(chatId, after, limit + 1).all()
+			'WHERE m.chat_id = ? AND m.deleted = 0 AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?)) ' +
+			'ORDER BY m.created_at ASC, m.id ASC LIMIT ?'
+		).bind(chatId, after, after, afterId, limit + 1).all()
 		: await env.DB.prepare(
 			"SELECT m.id, m.chat_id, m.sender_id, m.kind, m.body, m.created_at, u.display_name AS sender_name, u.handle AS sender_handle, COALESCE(p.avatar_file_id, '') AS sender_avatar " +
 			'FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN profiles p ON p.user_id = u.id ' +
-			'WHERE m.chat_id = ? AND m.deleted = 0 AND m.created_at < ? ' +
-			'ORDER BY m.created_at DESC LIMIT ?'
-		).bind(chatId, before, limit + 1).all();
+			'WHERE m.chat_id = ? AND m.deleted = 0 AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?)) ' +
+			'ORDER BY m.created_at DESC, m.id DESC LIMIT ?'
+		).bind(chatId, before, before, beforeId, limit + 1).all();
 	const messages = (rows.results || []).slice();
 	if (!(after > 0)) messages.reverse();
 	const hasMore = messages.length > limit;
@@ -486,8 +486,10 @@ export async function handleChats(request, env, url, user) {
 			if (request.method === 'GET') {
 				const before = Number(url.searchParams.get('before')) || Date.now() + 1;
 				const after = Number(url.searchParams.get('after')) || 0;
+				const beforeId = String(url.searchParams.get('beforeId') || '').slice(0, 64);
+				const afterId = String(url.searchParams.get('afterId') || '').slice(0, 64);
 				const limit = clampLimit(url.searchParams.get('limit'));
-				const result = await listMessages(env, chatId, before, after, limit);
+				const result = await listMessages(env, chatId, before, after, limit, beforeId, afterId);
 				return json(result);
 			}
 			if (request.method === 'POST') {

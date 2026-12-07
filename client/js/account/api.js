@@ -72,10 +72,12 @@ export function searchGroups(query) {
 	return request('/api/chats/discover?q=' + encodeURIComponent(query));
 }
 
-export function messages(chatId, { before, after, limit = 50 } = {}) {
+export function messages(chatId, { before, beforeId, after, afterId, limit = 50 } = {}) {
 	const params = new URLSearchParams();
 	if (before) params.set('before', String(before));
+	if (beforeId) params.set('beforeId', String(beforeId));
 	if (after) params.set('after', String(after));
+	if (afterId) params.set('afterId', String(afterId));
 	params.set('limit', String(limit));
 	return request('/api/chats/' + encodeURIComponent(chatId) + '/messages?' + params.toString());
 }
