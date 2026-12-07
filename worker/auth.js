@@ -191,7 +191,11 @@ async function login(request, env) {
 	// 登录时顺手清掉过期会话与老限流桶，避免两张表只增不减。
 	const now = Date.now();
 	await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now).run();
-	await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(now - 24 * 60 * 60 * 1000).run();
+	try {
+		await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(now - 24 * 60 * 60 * 1000).run();
+	} catch (error) {
+		// 旧部署可能还没跑 rate-limits 迁移；登录不能被清理语句打挂。
+	}
 	const session = await createSession(env, user.id, request);
 	return json({
 		user: { id: user.id, handle: user.handle, display_name: user.display_name, avatar: user.avatar || '' }

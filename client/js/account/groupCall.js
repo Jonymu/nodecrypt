@@ -290,9 +290,8 @@ function cleanup(message) {
 	call = null;
 	clearTimeout(current.joinTimer);
 	try { sendChatSignal({ type: 'group-call-leave', chatId: current.chat.id, callId: current.callId }); } catch (error) { /* ignore */ }
-	if (current.sessionId) {
-		const mids = Array.from(new Set([...(current.publishMids || []), ...current.info.keys()]));
-		api.sfuClose(current.sessionId, mids).catch(() => {});
+	if (current.sessionId && current.publishMids && current.publishMids.length) {
+		api.sfuClose(current.sessionId, current.publishMids).catch(() => {});
 	}
 	try { if (current.pc) current.pc.close(); } catch (error) { /* ignore */ }
 	if (current.local) current.local.getTracks().forEach((track) => track.stop());
