@@ -257,6 +257,7 @@ button { cursor: pointer; }
 .messages {
 	flex: 1;
 	overflow-y: auto;
+	overflow-x: hidden;
 	padding: 18px 16px 8px;
 	display: flex;
 	flex-direction: column;
@@ -278,13 +279,15 @@ button { cursor: pointer; }
 	backdrop-filter: blur(8px);
 }
 .load-older:hover { color: var(--text); border-color: var(--accent); }
-.msg { max-width: min(720px, 84%); display: flex; gap: 8px; align-items: flex-start; }
+.msg { max-width: min(720px, 84%); min-width: 0; display: flex; gap: 8px; align-items: flex-start; }
 .msg.other { align-self: flex-start; }
 .msg.me { align-self: flex-end; justify-content: flex-end; }
-.msg-content { display: flex; flex-direction: column; min-width: 0; }
+.msg-content { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
 .msg.me .msg-content { align-items: flex-end; }
 .msg-name { font-size: 11px; color: var(--muted); margin: 0 4px 3px; }
 .msg-body {
+	max-width: 100%;
+	min-width: 0;
 	padding: 8px 12px;
 	border-radius: 14px;
 	background: var(--panel-2);
@@ -562,11 +565,11 @@ button { cursor: pointer; }
 .result .mini { cursor: pointer; user-select: none; }
 
 /* file cards */
-.file-msg { gap: 8px; width: min(460px, 70vw); }
+.file-msg { gap: 8px; width: min(420px, 78vw); max-width: 100%; }
 .file-thumb {
 	display: block;
-	width: 100%;
-	max-width: 460px;
+	width: fit-content;
+	max-width: 100%;
 	padding: 0;
 	border: 1px solid var(--line);
 	border-radius: 12px;
@@ -574,11 +577,11 @@ button { cursor: pointer; }
 	background: #0b1017;
 	cursor: zoom-in;
 }
-.file-thumb img { display: block; width: 100%; max-height: min(360px, 55vh); object-fit: contain; background: #070b11; }
+.file-thumb img { display: block; width: auto; max-width: 100%; max-height: min(280px, 40vh); object-fit: contain; background: #070b11; }
 .file-video {
 	width: 100%;
-	max-width: 460px;
-	max-height: min(360px, 55vh);
+	max-width: 100%;
+	max-height: min(280px, 40vh);
 	border-radius: 12px;
 	border: 1px solid var(--line);
 	background: #000;
@@ -586,6 +589,8 @@ button { cursor: pointer; }
 .file-msg audio { width: 100%; max-width: 460px; }
 .file-card {
 	display: flex;
+	max-width: 100%;
+	overflow: hidden;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 10px;
@@ -598,9 +603,11 @@ button { cursor: pointer; }
 .file-info { flex: 1; min-width: 0; }
 .file-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-meta { color: var(--muted); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.file-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; width: auto; }
 .file-btn {
 	display: inline-flex;
+	width: auto;
+	flex: 0 0 auto;
 	align-items: center;
 	justify-content: center;
 	padding: 5px 9px;
@@ -613,7 +620,7 @@ button { cursor: pointer; }
 	cursor: pointer;
 }
 .file-btn:hover { border-color: var(--accent); color: var(--accent); }
-.file-btn.primary { background: var(--accent); border-color: var(--accent); color: #06101c; }
+.file-btn.primary { width: auto; flex: 0 0 auto; background: var(--accent); border-color: var(--accent); color: #06101c; }
 .msg.me .file-card { border-color: rgba(255, 255, 255, .14); background: rgba(0, 0, 0, .16); }
 
 /* media viewer */
@@ -674,7 +681,8 @@ button { cursor: pointer; }
 	.media-viewer { padding: max(10px, env(safe-area-inset-top)) 8px max(62px, calc(env(safe-area-inset-bottom) + 52px)); }
 	.file-msg { width: 100%; max-width: 100%; }
 	.file-card { flex-wrap: wrap; }
-	.file-actions { width: 100%; justify-content: flex-end; }
+	.file-info { flex: 1 1 150px; }
+	.file-actions { width: auto; margin-left: auto; justify-content: flex-end; }
 }
 
 /* group SFU call */
