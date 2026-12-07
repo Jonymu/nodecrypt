@@ -129,6 +129,12 @@ async function chatSummary(env, chatId, userId) {
 	const friend = chat.type === 'direct'
 		? (peer ? await areFriends(env, userId, peer.id) : false)
 		: true;
+	let peerReadAt = 0;
+	if (chat.type === 'direct' && peer) {
+		const read = await env.DB.prepare('SELECT last_read_at FROM chat_reads WHERE chat_id = ? AND user_id = ?')
+			.bind(chat.id, peer.id).first();
+		peerReadAt = Number(read && read.last_read_at) || 0;
+	}
 	return {
 		id: chat.id,
 		type: chat.type,
@@ -136,6 +142,7 @@ async function chatSummary(env, chatId, userId) {
 		peer,
 		friend,
 		groupId: chat.type === 'group' ? (chat.group_handle || '') : '',
+		peerReadAt,
 		createdAt: chat.created_at,
 		lastMessage: last ? { body: messagePreview(last.kind, last.body), createdAt: last.created_at } : null
 	};
@@ -238,12 +245,14 @@ async function listChats(env, user) {
 		"CASE WHEN c.type <> 'direct' THEN 1 " +
 		'WHEN EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.peer_id = peer.id AND f.status = \'accepted\') THEN 1 ' +
 		'ELSE 0 END AS is_friend, ' +
-		'lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at ' +
+		'lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at, ' +
+		'pr.last_read_at AS peer_read_at ' +
 		'FROM chats c ' +
 		'JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = ? ' +
 		"LEFT JOIN chat_members pm ON pm.chat_id = c.id AND pm.user_id <> ? AND c.type = 'direct' " +
 		'LEFT JOIN users peer ON peer.id = pm.user_id ' +
 		'LEFT JOIN profiles pp ON pp.user_id = peer.id ' +
+		'LEFT JOIN chat_reads pr ON pr.chat_id = c.id AND pr.user_id = peer.id ' +
 		'LEFT JOIN messages lm ON lm.id = (' +
 		'  SELECT m.id FROM messages m WHERE m.chat_id = c.id AND m.deleted = 0 ' +
 		'  ORDER BY m.created_at DESC LIMIT 1' +
@@ -264,6 +273,7 @@ async function listChats(env, user) {
 			peer,
 			friend: Boolean(row.is_friend),
 			groupId: row.type === 'group' ? (row.group_handle || '') : '',
+			peerReadAt: Number(row.peer_read_at) || 0,
 			createdAt: row.created_at,
 			lastMessage: row.last_at ? { body: messagePreview(row.last_kind, row.last_body), createdAt: row.last_at } : null
 		};
@@ -373,6 +383,12 @@ async function chatDetail(env, chatId, user) {
 	const members = rows.results || [];
 	const peer = chat.type === 'direct' ? members.find((member) => member.id !== user.id) || null : null;
 	const friend = chat.type === 'direct' && peer ? await areFriends(env, user.id, peer.id) : true;
+	let peerReadAt = 0;
+	if (chat.type === 'direct' && peer) {
+		const read = await env.DB.prepare('SELECT last_read_at FROM chat_reads WHERE chat_id = ? AND user_id = ?')
+			.bind(chat.id, peer.id).first();
+		peerReadAt = Number(read && read.last_read_at) || 0;
+	}
 	return {
 		id: chat.id,
 		type: chat.type,
@@ -381,6 +397,7 @@ async function chatDetail(env, chatId, user) {
 		createdAt: chat.created_at,
 		peer,
 		friend,
+		peerReadAt,
 		joinable: chat.type === 'group',
 		groupId: chat.type === 'group' ? (chat.group_handle || '') : '',
 		members
@@ -469,15 +486,67 @@ export async function handleChats(request, env, url, user) {
 				return chat ? json({ chat }) : json({ error: 'not found' }, 404);
 			}
 			if (request.method === 'PATCH') {
-				if (member.role !== 'owner' && member.role !== 'admin') return json({ error: 'forbidden' }, 403);
 				const body = await request.json().catch(() => null);
-				const title = normalizeTitle(body && body.title);
-				if (!title) return json({ error: 'title must be 1-64 characters' }, 400);
-				await env.DB.prepare("UPDATE chats SET title = ? WHERE id = ? AND type = 'group'").bind(title, chatId).run();
+				if (!body || typeof body !== 'object') return json({ error: 'bad body' }, 400);
+				const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
+				const hasGroupId = Object.prototype.hasOwnProperty.call(body, 'group_id');
+				if (!hasTitle && !hasGroupId) return json({ error: 'nothing to update' }, 400);
+				if (member.role !== 'owner' && member.role !== 'admin') return json({ error: 'forbidden' }, 403);
+				if (hasGroupId && member.role !== 'owner') return json({ error: 'only the owner can rename the group id' }, 403);
+
+				const current = await env.DB.prepare('SELECT type, title, group_handle FROM chats WHERE id = ?')
+					.bind(chatId).first();
+				if (!current || current.type !== 'group') return json({ error: 'not found' }, 404);
+
+				let title = null;
+				if (hasTitle) {
+					title = normalizeTitle(body.title);
+					if (!title) return json({ error: 'title must be 1-64 characters' }, 400);
+				}
+				let groupHandle = null;
+				if (hasGroupId) {
+					groupHandle = normalizeGroupId(body.group_id);
+					if (!groupHandle) return json({ error: 'group id must be room + 3-28 chars' }, 400);
+					if (groupHandle !== (current.group_handle || '')) {
+						const taken = await env.DB.prepare('SELECT id FROM chats WHERE group_handle = ? AND id <> ?')
+							.bind(groupHandle, chatId).first();
+						if (taken) return json({ error: 'group id already taken' }, 409);
+					}
+				}
+
+				try {
+					if (title !== null) {
+						await env.DB.prepare("UPDATE chats SET title = ? WHERE id = ? AND type = 'group'")
+							.bind(title, chatId).run();
+					}
+					if (groupHandle !== null) {
+						await env.DB.prepare("UPDATE chats SET group_handle = ? WHERE id = ? AND type = 'group'")
+							.bind(groupHandle, chatId).run();
+					}
+				} catch (error) {
+					if (/UNIQUE/i.test(String(error && error.message))) return json({ error: 'group id already taken' }, 409);
+					throw error;
+				}
 				await pushToChatMembers(env, chatId, { type: 'update', chatId });
 				return json({ ok: true });
 			}
 			return json({ error: 'method not allowed' }, 405);
+		}
+
+		if (parts.length === 4 && parts[3] === 'read') {
+			if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+			const member = await membership(env, chatId, user.id);
+			if (!member) return json({ error: 'not a member' }, 403);
+			const body = await request.json().catch(() => null);
+			const at = Number(body && body.at);
+			if (!Number.isFinite(at) || at <= 0) return json({ error: 'bad read position' }, 400);
+			const position = Math.min(Math.floor(at), Date.now() + 60 * 1000);
+			await env.DB.prepare(
+				'INSERT INTO chat_reads (chat_id, user_id, last_read_at) VALUES (?, ?, ?) ' +
+				'ON CONFLICT(chat_id, user_id) DO UPDATE SET last_read_at = MAX(chat_reads.last_read_at, excluded.last_read_at)'
+			).bind(chatId, user.id, position).run();
+			await pushToChatMembers(env, chatId, { type: 'read', chatId, userId: user.id, at: position });
+			return json({ ok: true, at: position });
 		}
 
 		if (parts.length === 4 && parts[3] === 'messages') {

@@ -65,6 +65,10 @@ export function chatDetail(chatId) {
 	return request('/api/chats/' + encodeURIComponent(chatId));
 }
 
+export function updateGroup(chatId, patch) {
+	return sendJson('/api/chats/' + encodeURIComponent(chatId), 'PATCH', patch);
+}
+
 export function createDirect(handle) {
 	return sendJson('/api/chats', 'POST', { type: 'direct', handle });
 }
@@ -91,6 +95,10 @@ export function messages(chatId, { before, beforeId, after, afterId, limit = 50 
 
 export function sendMessage(chatId, body, kind = 'text') {
 	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body, kind });
+}
+
+export function markRead(chatId, at) {
+	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/read', 'POST', { at });
 }
 
 export function deleteMessage(chatId, messageId) {

@@ -6,12 +6,21 @@
 const ICE_TIMEOUT_MS = 2500;
 const RING_TIMEOUT_MS = 45000;
 
-const rtcConfig = {
-	iceServers: [
-		{ urls: 'stun:stun.cloudflare.com:3478' },
-		{ urls: 'stun:stun.l.google.com:19302' }
-	]
-};
+const DEFAULT_ICE = [
+	{ urls: 'stun:stun.cloudflare.com:3478' },
+	{ urls: 'stun:stun.l.google.com:19302' }
+];
+let iceServersPromise = null;
+
+function loadIceServers() {
+	if (!iceServersPromise) {
+		iceServersPromise = fetch('/api/calls/config', { credentials: 'same-origin' })
+			.then((res) => (res.ok ? res.json() : null))
+			.then((data) => (data && Array.isArray(data.iceServers) && data.iceServers.length ? data.iceServers : DEFAULT_ICE))
+			.catch(() => DEFAULT_ICE);
+	}
+	return iceServersPromise;
+}
 
 let sendSignal = () => { throw new Error('信令通道未连接'); };
 let getPeer = () => null;
@@ -150,7 +159,8 @@ function attachPc(pc) {
 }
 
 async function buildPc(video) {
-	const pc = new RTCPeerConnection(rtcConfig);
+	const iceServers = await loadIceServers();
+	const pc = new RTCPeerConnection({ iceServers });
 	attachPc(pc);
 	const stream = await mediaStream(video);
 	if (!call) {
@@ -182,6 +192,7 @@ export function initCall(options) {
 		camera: $('call-camera'),
 		hangup: $('call-hangup')
 	};
+	loadIceServers().catch(() => {});
 	ui.accept.addEventListener('click', acceptCall);
 	ui.reject.addEventListener('click', () => {
 		if (!call) return;

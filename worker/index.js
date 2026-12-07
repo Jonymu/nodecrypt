@@ -9,6 +9,7 @@ import { handleAuth, requireUser } from './auth.js';
 import { handleChats } from './chats.js';
 import { handleFiles } from './files.js';
 import { handleSfu } from './sfu.js';
+import { handleCalls } from './calls.js';
 import { handleUsers } from './users.js';
 import { areFriends, handleFriends } from './friends.js';
 
@@ -43,6 +44,13 @@ export default {
 		// 账号：注册 / 登录 / 会话
 		if (url.pathname.startsWith('/api/auth/')) {
 			return handleAuth(request, env, url);
+		}
+
+		// 1:1 通话 ICE 配置（STUN / 可选 TURN，凭证只在 Worker）
+		if (url.pathname === '/api/calls/config') {
+			const user = await requireUser(request, env);
+			if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
+			return handleCalls(request, env, url, user);
 		}
 
 		// Cloudflare Realtime SFU 代理（需要登录；密钥只在 Worker）

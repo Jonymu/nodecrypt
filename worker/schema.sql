@@ -92,3 +92,11 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   window_start INTEGER NOT NULL,
   count INTEGER NOT NULL
 );
+
+-- 已读位置：只记录每个成员在各会话读到的时间戳，用于 1:1 已读回执
+CREATE TABLE IF NOT EXISTS chat_reads (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  last_read_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, user_id)
+);

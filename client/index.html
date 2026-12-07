@@ -70,6 +70,7 @@
 				</div>
 				<div class="chat-actions">
 					<button id="add-friend" type="button" class="icon-btn hidden" title="加好友" aria-label="加好友">＋</button>
+					<button id="group-settings" type="button" class="icon-btn hidden" title="群设置" aria-label="群设置">⚙</button>
 					<button id="call-audio" type="button" class="icon-btn hidden" title="语音通话" aria-label="语音通话">☎</button>
 					<button id="call-video" type="button" class="icon-btn hidden" title="视频通话" aria-label="视频通话">▣</button>
 				</div>
@@ -188,8 +189,33 @@
 				</label>
 				<button id="settings-password" type="button" class="secondary">修改密码</button>
 				<p class="hint">修改后会退出其他设备上的登录，当前设备保持登录。</p>
+				<div class="settings-divider"></div>
+				<button id="settings-notify" type="button" class="secondary">开启桌面通知</button>
+				<p id="settings-notify-hint" class="hint">页面在后台时，新消息会弹出系统通知。</p>
 			</div>
 			<p id="settings-error" class="error" role="alert"></p>
+		</div>
+	</div>
+
+	<div id="group-settings-modal" class="modal hidden">
+		<div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="group-settings-heading">
+			<header class="modal-head">
+				<h2 id="group-settings-heading">群设置</h2>
+				<button id="group-settings-close" type="button" aria-label="关闭">×</button>
+			</header>
+			<div class="settings-body">
+				<label class="field">
+					<span>群名称</span>
+					<input id="group-settings-title" type="text" maxlength="64">
+				</label>
+				<label class="field">
+					<span>群 ID（room 开头，仅群主可改）</span>
+					<input id="group-settings-id" type="text" maxlength="32" autocapitalize="off" spellcheck="false">
+				</label>
+				<button id="group-settings-save" type="button" class="primary">保存群设置</button>
+				<p class="hint">改群 ID 后旧 ID 立即失效，已加入的成员不受影响。</p>
+			</div>
+			<p id="group-settings-error" class="error" role="alert"></p>
 		</div>
 	</div>
 

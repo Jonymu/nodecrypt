@@ -35,6 +35,7 @@ const state = {
 	maxFileBytes: 20 * 1024 * 1024,
 	canCall: false,
 	chatFilter: '',
+	lastReadSent: 0,
 	unread: {},
 	seq: { direct: 0, friend: 0, group: 0, secret: 0 }
 };
@@ -85,6 +86,13 @@ const els = {
 	createGroup: $('#create-group'),
 	groupId: $('#group-id'),
 	joinGroup: $('#join-group'),
+	groupSettings: $('#group-settings'),
+	groupSettingsModal: $('#group-settings-modal'),
+	groupSettingsTitle: $('#group-settings-title'),
+	groupSettingsId: $('#group-settings-id'),
+	groupSettingsSave: $('#group-settings-save'),
+	groupSettingsClose: $('#group-settings-close'),
+	groupSettingsError: $('#group-settings-error'),
 	attachFile: $('#attach-file'),
 	fileInput: $('#file-input'),
 	secretSearch: $('#secret-search'),
@@ -99,6 +107,8 @@ const els = {
 	settingsNewPassword: $('#settings-new-password'),
 	settingsConfirmPassword: $('#settings-confirm-password'),
 	settingsPassword: $('#settings-password'),
+	settingsNotify: $('#settings-notify'),
+	settingsNotifyHint: $('#settings-notify-hint'),
 	avatarPicker: $('#avatar-picker'),
 	avatarInput: $('#avatar-input'),
 	mediaViewer: $('#media-viewer'),
@@ -131,6 +141,7 @@ function friendlyError(error) {
 	if (code === 'daily_limit') return '你们还不是好友，每天只能发一条消息，先加好友吧';
 	if (code === 'unauthorized') return '登录已过期，请重新登录';
 	if (code === 'wrong password') return '当前密码不正确';
+	if (code === 'only the owner can rename the group id') return '只有群主可以修改群 ID';
 	if (code === 'new password must be 6-128 characters') return '新密码需要 6–128 位';
 	if (code === 'new password must be different') return '新密码不能和当前密码相同';
 	if (code === 'too many password attempts, try again later') return '尝试太频繁，请稍后再试';
@@ -195,6 +206,7 @@ function showApp() {
 		toast
 	});
 	initGroupCall({ toast });
+	registerNotificationWorker();
 	api.fileConfig().then((config) => {
 		if (config && config.maxBytes > 0) state.maxFileBytes = config.maxBytes;
 	}).catch(() => {});
@@ -367,6 +379,7 @@ async function loadChats() {
 			if (fresh) {
 				state.active = Object.assign({}, state.active, fresh);
 				updateChatHeader(state.active);
+				refreshReadReceipts();
 			}
 		}
 		renderChatList();
@@ -386,6 +399,11 @@ function updateChatHeader(chat) {
 	els.addFriend.classList.toggle('hidden', !(direct && chat.friend === false));
 	els.callAudio.classList.toggle('hidden', !(direct || group));
 	els.callVideo.classList.toggle('hidden', !(direct || group));
+	const meMember = group && Array.isArray(chat.members)
+		? chat.members.find((member) => member.id === state.me.id)
+		: null;
+	const canManage = Boolean(meMember && (meMember.role === 'owner' || meMember.role === 'admin'));
+	els.groupSettings.classList.toggle('hidden', !canManage);
 	state.canCall = Boolean(group || (direct && chat.friend));
 }
 
@@ -608,6 +626,7 @@ function maybePreview(body, text) {
 
 function messageElement(message) {
 	const mine = message.senderId === state.me.id;
+	const direct = state.active && state.active.type === 'direct' && !state.activeSecret;
 	const row = document.createElement('div');
 	row.className = 'msg ' + (mine ? 'me' : 'other');
 	if (!mine) {
@@ -634,6 +653,12 @@ function messageElement(message) {
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.createdAt);
+	if (mine && direct) {
+		const read = document.createElement('span');
+		read.className = 'msg-read';
+		read.textContent = (Number(state.active.peerReadAt) || 0) >= message.createdAt ? '已读' : '';
+		time.appendChild(read);
+	}
 	if (mine && state.active && !state.activeSecret) {
 		const remove = document.createElement('button');
 		remove.type = 'button';
@@ -682,6 +707,8 @@ function pushMessage(message, scroll = true) {
 		state.lastId = message.id;
 	}
 	appendMessage(message, scroll);
+	refreshReadReceipts();
+	if (state.active && !state.activeSecret) scheduleMarkRead();
 	return true;
 }
 
@@ -690,6 +717,44 @@ function renderMessages() {
 	for (const message of state.messages) appendMessage(message, false);
 	els.messages.scrollTop = els.messages.scrollHeight;
 	updateLoadOlder();
+	refreshReadReceipts();
+}
+
+function refreshReadReceipts() {
+	if (!state.active || state.active.type !== 'direct' || state.activeSecret) return;
+	const peerReadAt = Number(state.active.peerReadAt) || 0;
+	for (const message of state.messages) {
+		if (message.senderId !== state.me.id) continue;
+		const row = Array.from(els.messages.children).find((item) => item.dataset.messageId === message.id);
+		if (!row) continue;
+		let read = row.querySelector('.msg-read');
+		if (!read) {
+			const time = row.querySelector('.msg-time');
+			if (!time) continue;
+			read = document.createElement('span');
+			read.className = 'msg-read';
+			time.appendChild(read);
+		}
+		read.textContent = peerReadAt >= message.createdAt ? '已读' : '';
+	}
+}
+
+let readTimer = null;
+function scheduleMarkRead() {
+	if (!state.active || state.activeSecret || document.hidden) return;
+	clearTimeout(readTimer);
+	readTimer = setTimeout(async () => {
+		if (!state.active || state.activeSecret) return;
+		const last = state.messages[state.messages.length - 1];
+		const at = last ? last.createdAt : Date.now();
+		if (at <= state.lastReadSent) return;
+		try {
+			await api.markRead(state.active.id, at);
+			state.lastReadSent = at;
+		} catch (error) {
+			console.warn('[account] mark read failed', error);
+		}
+	}, 350);
 }
 
 function updateLoadOlder() {
@@ -852,7 +917,9 @@ async function openChat(chat) {
 		const last = state.messages[state.messages.length - 1];
 		state.lastAt = last ? last.createdAt : Date.now();
 		state.lastId = last ? last.id : '';
+		state.lastReadSent = 0;
 		renderMessages();
+		scheduleMarkRead();
 	} catch (error) {
 		console.warn('[account] messages failed', error);
 	}
@@ -1394,6 +1461,85 @@ async function searchSecretUsers(query) {
 	}
 }
 
+function notificationSupported() {
+	return typeof window !== 'undefined' && 'Notification' in window;
+}
+
+function updateNotificationButton() {
+	if (!els.settingsNotify) return;
+	if (!notificationSupported()) {
+		els.settingsNotify.classList.add('hidden');
+		if (els.settingsNotifyHint) els.settingsNotifyHint.textContent = '当前浏览器不支持系统通知。';
+		return;
+	}
+	const permission = Notification.permission;
+	els.settingsNotify.classList.remove('hidden');
+	els.settingsNotify.disabled = permission === 'denied';
+	els.settingsNotify.textContent = permission === 'granted' ? '桌面通知已开启'
+		: permission === 'denied' ? '通知已被浏览器拒绝' : '开启桌面通知';
+	if (els.settingsNotifyHint) {
+		els.settingsNotifyHint.textContent = permission === 'granted'
+			? '页面在后台时，新消息会弹出系统通知。'
+			: permission === 'denied' ? '在浏览器站点设置里允许通知后再试。'
+			: '页面在后台时，新消息会弹出系统通知。';
+	}
+}
+
+async function enableNotifications() {
+	if (!notificationSupported()) return;
+	try {
+		const permission = await Notification.requestPermission();
+		updateNotificationButton();
+		if (permission === 'granted') toast('桌面通知已开启');
+	} catch (error) {
+		toast('无法开启通知：' + (error && error.message || '浏览器拒绝'));
+	}
+}
+
+function registerNotificationWorker() {
+	updateNotificationButton();
+	if (!('serviceWorker' in navigator)) return;
+	navigator.serviceWorker.register('./sw.js').catch((error) => {
+		console.warn('[notifications] service worker failed', error);
+	});
+	navigator.serviceWorker.addEventListener('message', (event) => {
+		const data = event.data || {};
+		if (data.type !== 'notification-click' || !data.chatId) return;
+		const chat = state.chats.find((item) => item.id === data.chatId);
+		if (chat) openChat(chat);
+	});
+}
+
+async function showSystemNotification(chat, message) {
+	if (!notificationSupported() || Notification.permission !== 'granted') return;
+	if (!document.hidden || message.senderId === state.me.id) return;
+	const title = chat ? (chat.type === 'group' ? '# ' + chat.title : chat.title) : 'Skylark';
+	const body = message.kind === 'file'
+		? '📎 ' + (() => { try { return JSON.parse(message.body).name || '文件'; } catch (error) { return '文件'; } })()
+		: String(message.body || '').slice(0, 120);
+	const options = {
+		body,
+		tag: 'chat-' + message.chatId,
+		data: { chatId: message.chatId },
+		icon: './assets/favicon.svg'
+	};
+	try {
+		if ('serviceWorker' in navigator) {
+			const registration = await Promise.race([
+				navigator.serviceWorker.ready,
+				new Promise((resolve) => setTimeout(() => resolve(null), 500))
+			]);
+			if (registration && typeof registration.showNotification === 'function') {
+				await registration.showNotification(title, options);
+				return;
+			}
+		}
+		new Notification(title, options);
+	} catch (error) {
+		console.warn('[notifications] show failed', error);
+	}
+}
+
 function openSettings() {
 	els.settingsModal.classList.remove('hidden');
 	els.settingsError.textContent = '';
@@ -1410,6 +1556,48 @@ function closeSettings() {
 	els.settingsCurrentPassword.value = '';
 	els.settingsNewPassword.value = '';
 	els.settingsConfirmPassword.value = '';
+}
+
+function openGroupSettings() {
+	if (!state.active || state.active.type !== 'group') return;
+	els.groupSettingsTitle.value = state.active.title || '';
+	els.groupSettingsId.value = state.active.groupId || '';
+	const me = (state.active.members || []).find((member) => member.id === state.me.id);
+	els.groupSettingsId.disabled = !(me && me.role === 'owner');
+	els.groupSettingsError.textContent = '';
+	els.groupSettingsModal.classList.remove('hidden');
+	els.groupSettingsTitle.focus();
+}
+
+function closeGroupSettings() {
+	els.groupSettingsModal.classList.add('hidden');
+}
+
+async function saveGroupSettings() {
+	if (!state.active || state.active.type !== 'group') return;
+	els.groupSettingsError.textContent = '';
+	els.groupSettingsSave.disabled = true;
+	try {
+		const title = els.groupSettingsTitle.value.trim();
+		const groupId = els.groupSettingsId.value.trim().toLowerCase();
+		if (!title) throw new Error('title must be 1-64 characters');
+		if (groupId && groupId !== (state.active.groupId || '')) {
+			await api.updateGroup(state.active.id, { title, group_id: groupId });
+			toast('群设置已保存，新 ID 已生效');
+		} else {
+			await api.updateGroup(state.active.id, { title });
+			toast('群名称已保存');
+		}
+		state.active = Object.assign({}, state.active, { title });
+		if (groupId) state.active.groupId = groupId;
+		updateChatHeader(state.active);
+		closeGroupSettings();
+		loadChats();
+	} catch (error) {
+		els.groupSettingsError.textContent = friendlyError(error);
+	} finally {
+		els.groupSettingsSave.disabled = false;
+	}
 }
 
 async function saveSettings() {
@@ -1539,8 +1727,15 @@ function bindEvents() {
 
 	$('#open-settings').addEventListener('click', openSettings);
 	$('#settings-close').addEventListener('click', closeSettings);
+	els.groupSettings.addEventListener('click', openGroupSettings);
+	els.groupSettingsClose.addEventListener('click', closeGroupSettings);
+	els.groupSettingsSave.addEventListener('click', saveGroupSettings);
+	els.groupSettingsModal.addEventListener('click', (event) => {
+		if (event.target === els.groupSettingsModal) closeGroupSettings();
+	});
 	els.settingsSave.addEventListener('click', saveSettings);
 	els.settingsPassword.addEventListener('click', changePassword);
+	els.settingsNotify.addEventListener('click', enableNotifications);
 	els.avatarPicker.addEventListener('click', () => els.avatarInput.click());
 	els.avatarInput.addEventListener('change', () => {
 		const file = (els.avatarInput.files || [])[0];
@@ -1639,6 +1834,7 @@ function bindEvents() {
 	document.addEventListener('keydown', (event) => {
 		if (event.key !== 'Escape') return;
 		if (!els.mediaViewer.classList.contains('hidden')) return closeMediaViewer();
+		if (!els.groupSettingsModal.classList.contains('hidden')) return closeGroupSettings();
 		if (!els.settingsModal.classList.contains('hidden')) return closeSettings();
 		if (!els.modal.classList.contains('hidden')) return closeModal();
 	});
@@ -1649,6 +1845,14 @@ window.addEventListener('chat:event', (event) => {
 	if (!data) return;
 	if (data.type.startsWith('group-call-')) {
 		handleGroupCallEvent(data);
+		return;
+	}
+	if (data.type === 'read') {
+		if (state.active && !state.activeSecret && state.active.type === 'direct' && state.active.peer &&
+			String(state.active.peer.id) === String(data.userId)) {
+			state.active.peerReadAt = Math.max(Number(state.active.peerReadAt) || 0, Number(data.at) || 0);
+			refreshReadReceipts();
+		}
 		return;
 	}
 	if (data.type === 'message-delete' && data.messageId) {
@@ -1665,6 +1869,8 @@ window.addEventListener('chat:event', (event) => {
 		} else if (data.message.senderId !== state.me.id) {
 			bumpUnread(data.message.chatId);
 		}
+		const sourceChat = state.chats.find((chat) => chat.id === data.message.chatId);
+		showSystemNotification(sourceChat, data.message);
 		scheduleChatsRefresh();
 		return;
 	}
@@ -1690,7 +1896,10 @@ document.addEventListener('visibilitychange', () => {
 	startPolling();
 	if (document.hidden) return;
 	loadChats();
-	if (state.active && !state.activeSecret) pollMessages();
+	if (state.active && !state.activeSecret) {
+		pollMessages();
+		scheduleMarkRead();
+	}
 });
 
 window.addEventListener('secret:session', (event) => {

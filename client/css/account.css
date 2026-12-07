@@ -769,3 +769,6 @@ button { cursor: pointer; }
 @media (hover: none) {
 	.msg-delete { opacity: .65; }
 }
+
+.msg-read { color: var(--accent); font-size: 10px; }
+.msg-read:empty { display: none; }
