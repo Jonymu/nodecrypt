@@ -45,6 +45,7 @@
 - 2026-12-07 群通话：恢复 `worker/sfu.js` 作为 Cloudflare Realtime SFU 代理，`/api/chat/ws` 转发群通话 join/tracks/leave，客户端 `groupCall.js` 发布/订阅 SFU；大群推送在 `worker/push.js` 按 50 人分批。SFU 会话创建与群通话信令已用 3 个真实账号 E2E 验证；实际 WebRTC 媒体未在无头环境验证。
 - 2026-12-07 账号与 UI：设置里支持改密码（当前会话保留，其他会话失效）；会话列表未读 badge + 标题总数（localStorage）；media viewer 修复图片超出屏幕；消息分页增加 `beforeId/afterId` 同毫秒游标。
 - 2026-12-07 消息删除：`DELETE /api/chats/:id/messages/:mid`，发送者或群 owner/admin 可软删除，推送 `message-delete`，会话列表预览同步更新；文件字节不删除。
+- 2026-12-07 点击会话提速：前端内存缓存最近 20 个会话消息，重复点击先渲染缓存再后台刷新；打开会话时详情与消息并行、1:1 跳过详情请求；服务端 `chatDetail` 的独立查询并行化；点击不再重建整个会话列表。
 - 2026-12-07 收尾：`/api/calls/config` 支持静态 TURN 与 Cloudflare TURN 临时凭证；群主可改群 ID（旧 ID 立即失效）；1:1 已读回执存 `chat_reads` 并实时推送；设置里可开启系统通知（`client/public/sw.js` 处理点击回跳）。
 - 2026-12-07 SFU 媒体回归：用 `@roamhq/wrtc` 向生产 SFU publish 合成音频+视频，第二个会话 subscribe，确认 `ontrack` 收到 audio/video、`framesDecoded=152`、音频/视频字节持续增长；随后清理测试账号。
 - 测试：31/31（新增限流、分批推送、SFU 代理、文件元信息、ICE/TURN 配置）；CI 通过。生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）；改密 1/1、分页 id 游标 1/1、群 ID 改名/已读回执/消息删除均通过；SFU 媒体（Node WebRTC）音频+视频通过。
