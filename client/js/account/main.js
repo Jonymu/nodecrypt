@@ -133,6 +133,7 @@ function friendlyError(error) {
 	if (code === 'wrong password') return '当前密码不正确';
 	if (code === 'new password must be 6-128 characters') return '新密码需要 6–128 位';
 	if (code === 'new password must be different') return '新密码不能和当前密码相同';
+	if (code === 'too many password attempts, try again later') return '尝试太频繁，请稍后再试';
 	if (code === 'group id already taken') return '这个群 ID 已被占用，换一个';
 	if (code === 'group not found') return '群不存在，检查群 ID';
 	if (code === 'group id must be room + 3-28 chars' || code === 'group id must start with room') return '群 ID 必须以 room 开头，长度 4–32 位';
