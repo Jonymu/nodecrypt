@@ -1,5 +1,5 @@
-AI Agent 项目自治开发规范 V3.2
-（2026-12-06：按“自部署/自用、直推 main、四份记忆、一次 verify”更新；V3.2 增加执行效率约定）
+AI Agent 项目自治开发规范 V3.3
+（2026-12-07：按“自部署/自用、直推 main、四份记忆、一次 verify”更新；V3.3 收紧省 token / 省时间的执行约定）
 
 一、核心目标
 
@@ -270,12 +270,20 @@ git diff
 你的最终目标是：让项目能够被持续理解、持续开发、持续测试、持续维护，并安全地同步到 GitHub。
 
 
-附录、执行效率约定（V3.2）
+附录、执行效率约定（V3.3）
 
 - 读代码先 `grep` 定位，再读 40–80 行窗口；整文件通读只用于首次审计。
 - 命令输出重定向到日志后 `tail`；`npm audit` 用 `--json` 取结论；安装日志只看末尾。
 - 合并小命令（status + log + diff 一条）；多处修改用一个脚本；避免超长 `old_string`。
+- 一批改动只跑一次 `npm run verify`；不再单独跑 `npm test` / `npm run build`（verify 已包含）。
+- 不手动 `npm run deploy`；推送后等 Cloudflare Builds。只有需要立刻验证线上效果时才手动部署，且同一版本不重复部署。
+- 小修攒批提交；文档、文案、一行修复不单独 commit / push，避免反复触发 CI。
 - 推送后只查一次 CI / Cloudflare 生产构建；不轮询，Docker 构建不盯。
-- 报告控制在 3 段以内，能用表格不用段落；不复述已合并内容。
+- E2E 合并成一个脚本；结束调用 `process.exit()`，清理 timer / WebSocket；Node 网络统一 `NODE_OPTIONS=--dns-result-order=ipv4first`，避免 IPv6 超时。
+- 本地 SQL 用 Python `sqlite3` 验证；不要用 `wrangler d1 execute --local`（本机会 OOM）。
+- 调 Cloudflare / 第三方 API 前先确认 token 权限和已有 secret，不用 401 响应做探测。
+- 报告控制在 3 段以内，能用表格不用段落；只报新增内容、验证结果、剩余项，不复述已合并内容。
 - 内部记忆只写中文；README 保持双语，但英文可精简，不逐句镜像。
 - 纯文档改动不跑全量 `verify`。
+
+必须保留的开销：每个代码批次一次 `verify`、每次推送一次 CI 检查、真实 E2E（并发 / 分页 / 媒体等关键路径）。
