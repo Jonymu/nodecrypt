@@ -93,6 +93,12 @@ export function sendMessage(chatId, body, kind = 'text') {
 	return sendJson('/api/chats/' + encodeURIComponent(chatId) + '/messages', 'POST', { body, kind });
 }
 
+export function deleteMessage(chatId, messageId) {
+	return request('/api/chats/' + encodeURIComponent(chatId) + '/messages/' + encodeURIComponent(messageId), {
+		method: 'DELETE'
+	});
+}
+
 export function fileConfig() {
 	return request('/api/files/config');
 }

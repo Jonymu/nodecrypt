@@ -501,6 +501,24 @@ export async function handleChats(request, env, url, user) {
 			return json({ error: 'method not allowed' }, 405);
 		}
 
+		if (parts.length === 5 && parts[3] === 'messages') {
+			if (request.method !== 'DELETE') return json({ error: 'method not allowed' }, 405);
+			const member = await membership(env, chatId, user.id);
+			if (!member) return json({ error: 'not a member' }, 403);
+			const messageId = parts[4];
+			if (!/^[0-9a-f-]{36}$/i.test(messageId)) return json({ error: 'not found' }, 404);
+			const message = await env.DB.prepare(
+				'SELECT sender_id FROM messages WHERE id = ? AND chat_id = ? AND deleted = 0'
+			).bind(messageId, chatId).first();
+			if (!message) return json({ error: 'not found' }, 404);
+			const canModerate = member.role === 'owner' || member.role === 'admin';
+			if (message.sender_id !== user.id && !canModerate) return json({ error: 'forbidden' }, 403);
+			await env.DB.prepare('UPDATE messages SET deleted = 1 WHERE id = ? AND chat_id = ?')
+				.bind(messageId, chatId).run();
+			await pushToChatMembers(env, chatId, { type: 'message-delete', chatId, messageId });
+			return json({ ok: true });
+		}
+
 		if (parts.length === 4 && parts[3] === 'members') {
 			if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 			const member = await membership(env, chatId, user.id);

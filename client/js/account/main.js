@@ -634,10 +634,38 @@ function messageElement(message) {
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.createdAt);
+	if (mine && state.active && !state.activeSecret) {
+		const remove = document.createElement('button');
+		remove.type = 'button';
+		remove.className = 'msg-delete';
+		remove.textContent = '删除';
+		remove.addEventListener('click', () => removeMessage(message));
+		time.appendChild(remove);
+	}
 	content.appendChild(body);
 	content.appendChild(time);
 	row.appendChild(content);
+	row.dataset.messageId = message.id;
 	return row;
+}
+
+function removeMessageById(messageId) {
+	state.messages = state.messages.filter((message) => message.id !== messageId);
+	const row = Array.from(els.messages.children).find((item) => item.dataset.messageId === messageId);
+	if (row) row.remove();
+}
+
+async function removeMessage(message) {
+	if (!state.active || !message) return;
+	if (!window.confirm('删除这条消息？')) return;
+	try {
+		await api.deleteMessage(state.active.id, message.id);
+		removeMessageById(message.id);
+		loadChats();
+		toast('消息已删除');
+	} catch (error) {
+		toast('删除失败：' + friendlyError(error));
+	}
 }
 
 function appendMessage(message, scroll = true) {
@@ -1621,6 +1649,13 @@ window.addEventListener('chat:event', (event) => {
 	if (!data) return;
 	if (data.type.startsWith('group-call-')) {
 		handleGroupCallEvent(data);
+		return;
+	}
+	if (data.type === 'message-delete' && data.messageId) {
+		if (state.active && !state.activeSecret && state.active.id === data.chatId) {
+			removeMessageById(data.messageId);
+		}
+		scheduleChatsRefresh();
 		return;
 	}
 	if (data.type === 'message' && data.message) {

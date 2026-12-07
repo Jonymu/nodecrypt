@@ -752,3 +752,20 @@ button { cursor: pointer; }
 	border-top: 1px solid var(--line);
 }
 .settings-card .secondary { margin-top: 4px; }
+
+.msg-time { display: flex; align-items: center; gap: 6px; }
+.msg-delete {
+	border: 0;
+	background: none;
+	padding: 0;
+	color: var(--muted);
+	font-size: 10px;
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity .15s ease;
+}
+.msg:hover .msg-delete, .msg-delete:focus-visible { opacity: 1; }
+.msg.me .msg-delete:hover { color: #ffb3b3; }
+@media (hover: none) {
+	.msg-delete { opacity: .65; }
+}
