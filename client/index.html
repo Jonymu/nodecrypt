@@ -172,6 +172,22 @@
 				</label>
 				<button id="settings-save" type="button" class="primary">保存资料</button>
 				<p class="hint">头像会作为普通文件上传到服务器（Telegram/R2/KV），仅登录用户可读取。</p>
+				<div class="settings-divider"></div>
+				<div class="section-title">修改密码</div>
+				<label class="field">
+					<span>当前密码</span>
+					<input id="settings-current-password" type="password" maxlength="128" autocomplete="current-password">
+				</label>
+				<label class="field">
+					<span>新密码（6–128 位）</span>
+					<input id="settings-new-password" type="password" minlength="6" maxlength="128" autocomplete="new-password">
+				</label>
+				<label class="field">
+					<span>确认新密码</span>
+					<input id="settings-confirm-password" type="password" minlength="6" maxlength="128" autocomplete="new-password">
+				</label>
+				<button id="settings-password" type="button" class="secondary">修改密码</button>
+				<p class="hint">修改后会退出其他设备上的登录，当前设备保持登录。</p>
 			</div>
 			<p id="settings-error" class="error" role="alert"></p>
 		</div>

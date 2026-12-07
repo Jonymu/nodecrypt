@@ -202,6 +202,38 @@ async function login(request, env) {
 	}, 200, { 'set-cookie': session.cookie });
 }
 
+async function changePassword(request, env, user) {
+	const limited = await consumeRateLimit(env, 'password:' + user.id, 5, 60 * 1000);
+	if (!limited.allowed) return json({ error: 'too many password attempts, try again later' }, 429);
+	const body = await readJson(request);
+	const current = body && typeof body.current_password === 'string' ? body.current_password : '';
+	const next = body && typeof body.new_password === 'string' ? body.new_password : '';
+	if (!validPassword(next)) return json({ error: 'new password must be 6-128 characters' }, 400);
+	if (next === current) return json({ error: 'new password must be different' }, 400);
+
+	const row = await env.DB.prepare(
+		'SELECT password_hash, password_salt FROM users WHERE id = ?'
+	).bind(user.id).first();
+	if (!row || !(await verifyPassword(current, row.password_salt, row.password_hash))) {
+		return json({ error: 'wrong password' }, 403);
+	}
+
+	const salt = randomBytes(16);
+	const hash = await hashPassword(next, salt);
+	const token = readCookie(request, COOKIE);
+	const tokenHash = token ? await sha256Hex(token) : '';
+	const other = await env.DB.prepare(
+		'SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND token_hash <> ?'
+	).bind(user.id, tokenHash).first();
+	await env.DB.batch([
+		env.DB.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?')
+			.bind(hash, b64(salt), user.id),
+		env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?')
+			.bind(user.id, tokenHash)
+	]);
+	return json({ ok: true, revoked: Number(other && other.n) || 0 });
+}
+
 async function logout(request, env) {
 	const token = readCookie(request, COOKIE);
 	if (token) {
@@ -220,6 +252,11 @@ export async function handleAuth(request, env, url) {
 		if (url.pathname === '/api/auth/register' && request.method === 'POST') return await register(request, env);
 		if (url.pathname === '/api/auth/login' && request.method === 'POST') return await login(request, env);
 		if (url.pathname === '/api/auth/logout' && request.method === 'POST') return await logout(request, env);
+		if (url.pathname === '/api/auth/password' && request.method === 'POST') {
+			const user = await requireUser(request, env);
+			if (!user) return json({ error: 'unauthorized' }, 401);
+			return await changePassword(request, env, user);
+		}
 		if (url.pathname === '/api/auth/me' && request.method === 'GET') {
 			const user = await requireUser(request, env);
 			return user ? json({ user }) : json({ error: 'unauthorized' }, 401);

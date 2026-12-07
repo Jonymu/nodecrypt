@@ -50,6 +50,13 @@ export function logout() {
 	return sendJson('/api/auth/logout', 'POST', {});
 }
 
+export function changePassword(currentPassword, newPassword) {
+	return sendJson('/api/auth/password', 'POST', {
+		current_password: currentPassword,
+		new_password: newPassword
+	});
+}
+
 export function listChats() {
 	return request('/api/chats');
 }

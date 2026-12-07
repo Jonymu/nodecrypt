@@ -94,6 +94,10 @@ const els = {
 	settingsId: $('#settings-id'),
 	settingsSave: $('#settings-save'),
 	settingsError: $('#settings-error'),
+	settingsCurrentPassword: $('#settings-current-password'),
+	settingsNewPassword: $('#settings-new-password'),
+	settingsConfirmPassword: $('#settings-confirm-password'),
+	settingsPassword: $('#settings-password'),
 	avatarPicker: $('#avatar-picker'),
 	avatarInput: $('#avatar-input'),
 	mediaViewer: $('#media-viewer'),
@@ -125,6 +129,9 @@ function friendlyError(error) {
 	if (code === 'friend_required') return '加好友后才能发文件和通话；非好友每天只能发一条文字';
 	if (code === 'daily_limit') return '你们还不是好友，每天只能发一条消息，先加好友吧';
 	if (code === 'unauthorized') return '登录已过期，请重新登录';
+	if (code === 'wrong password') return '当前密码不正确';
+	if (code === 'new password must be 6-128 characters') return '新密码需要 6–128 位';
+	if (code === 'new password must be different') return '新密码不能和当前密码相同';
 	if (code === 'group id already taken') return '这个群 ID 已被占用，换一个';
 	if (code === 'group not found') return '群不存在，检查群 ID';
 	if (code === 'group id must be room + 3-28 chars' || code === 'group id must start with room') return '群 ID 必须以 room 开头，长度 4–32 位';
@@ -1306,11 +1313,17 @@ function openSettings() {
 	els.settingsError.textContent = '';
 	els.settingsName.value = state.me.display_name || '';
 	els.settingsId.value = '@' + state.me.handle;
+	els.settingsCurrentPassword.value = '';
+	els.settingsNewPassword.value = '';
+	els.settingsConfirmPassword.value = '';
 	paintAvatar(els.settingsAvatar, state.me.avatar, state.me.display_name || state.me.handle);
 }
 
 function closeSettings() {
 	els.settingsModal.classList.add('hidden');
+	els.settingsCurrentPassword.value = '';
+	els.settingsNewPassword.value = '';
+	els.settingsConfirmPassword.value = '';
 }
 
 async function saveSettings() {
@@ -1328,6 +1341,38 @@ async function saveSettings() {
 		els.settingsError.textContent = friendlyError(error);
 	} finally {
 		els.settingsSave.disabled = false;
+	}
+}
+
+async function changePassword() {
+	els.settingsError.textContent = '';
+	const current = els.settingsCurrentPassword.value;
+	const next = els.settingsNewPassword.value;
+	const confirm = els.settingsConfirmPassword.value;
+	if (!current) {
+		els.settingsError.textContent = '请输入当前密码';
+		return;
+	}
+	if (next.length < 6 || next.length > 128) {
+		els.settingsError.textContent = '新密码需要 6–128 位';
+		return;
+	}
+	if (next !== confirm) {
+		els.settingsError.textContent = '两次输入的新密码不一致';
+		return;
+	}
+	els.settingsPassword.disabled = true;
+	try {
+		const data = await api.changePassword(current, next);
+		els.settingsCurrentPassword.value = '';
+		els.settingsNewPassword.value = '';
+		els.settingsConfirmPassword.value = '';
+		const revoked = Number(data && data.revoked) || 0;
+		toast(revoked > 0 ? '密码已修改，已退出 ' + revoked + ' 个其他会话' : '密码已修改');
+	} catch (error) {
+		els.settingsError.textContent = friendlyError(error);
+	} finally {
+		els.settingsPassword.disabled = false;
 	}
 }
 
@@ -1409,6 +1454,7 @@ function bindEvents() {
 	$('#open-settings').addEventListener('click', openSettings);
 	$('#settings-close').addEventListener('click', closeSettings);
 	els.settingsSave.addEventListener('click', saveSettings);
+	els.settingsPassword.addEventListener('click', changePassword);
 	els.avatarPicker.addEventListener('click', () => els.avatarInput.click());
 	els.avatarInput.addEventListener('change', () => {
 		const file = (els.avatarInput.files || [])[0];
