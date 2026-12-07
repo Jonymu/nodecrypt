@@ -281,6 +281,20 @@ function chatSubtitle(chat) {
 	return '非好友 · 每天 1 条消息';
 }
 
+function markChatRowActive(chatId) {
+	let found = false;
+	for (const item of els.chatList.querySelectorAll('.chat-item[data-chat-id]')) {
+		const active = item.dataset.chatId === chatId;
+		item.classList.toggle('active', active);
+		if (active) {
+			found = true;
+			const badge = item.querySelector('.unread-badge');
+			if (badge) badge.remove();
+		}
+	}
+	if (!found) renderChatList();
+}
+
 function renderChatList() {
 	els.chatList.innerHTML = '';
 	const filter = state.chatFilter.trim().toLowerCase();
@@ -326,6 +340,7 @@ function renderChatList() {
 		const item = document.createElement('button');
 		item.type = 'button';
 		item.className = 'chat-item' + (state.active && state.active.id === chat.id ? ' active' : '');
+		item.dataset.chatId = chat.id;
 		const avatarData = chatAvatarData(chat);
 		const avatar = document.createElement('span');
 		avatar.className = 'avatar';
@@ -678,6 +693,7 @@ function removeMessageById(messageId) {
 	state.messages = state.messages.filter((message) => message.id !== messageId);
 	const row = Array.from(els.messages.children).find((item) => item.dataset.messageId === messageId);
 	if (row) row.remove();
+	if (state.active && !state.activeSecret) rememberActiveChat();
 }
 
 async function removeMessage(message) {
@@ -708,7 +724,10 @@ function pushMessage(message, scroll = true) {
 	}
 	appendMessage(message, scroll);
 	refreshReadReceipts();
-	if (state.active && !state.activeSecret) scheduleMarkRead();
+	if (state.active && !state.activeSecret) {
+		rememberActiveChat();
+		scheduleMarkRead();
+	}
 	return true;
 }
 
@@ -782,6 +801,7 @@ async function loadOlderMessages() {
 			els.messages.insertBefore(fragment, els.messages.firstChild);
 			els.messages.scrollTop = els.messages.scrollHeight - previousHeight + previousTop;
 		}
+		rememberActiveChat();
 	} catch (error) {
 		toast('加载历史失败：' + friendlyError(error));
 	} finally {
@@ -866,6 +886,7 @@ function renderSecretMessages() {
 }
 
 function openSecret(session) {
+	state.openSeq += 1;
 	state.active = null;
 	state.activeSecret = session;
 	stopPolling();
@@ -886,12 +907,35 @@ function openSecret(session) {
 	els.input.focus();
 }
 
+function rememberActiveChat() {
+	if (!state.active || state.activeSecret) return;
+	const id = state.active.id;
+	state.chatCache.set(id, {
+		messages: state.messages.slice(),
+		hasOlder: state.hasOlder,
+		lastAt: state.lastAt,
+		lastId: state.lastId
+	});
+	while (state.chatCache.size > 20) {
+		const first = state.chatCache.keys().next().value;
+		state.chatCache.delete(first);
+	}
+}
+
+function renderMessagesLoading() {
+	els.messages.innerHTML = '';
+	const loading = document.createElement('div');
+	loading.className = 'messages-loading';
+	loading.textContent = '加载消息…';
+	els.messages.appendChild(loading);
+}
+
 async function openChat(chat) {
+	const seq = ++state.openSeq;
 	state.activeSecret = null;
 	state.active = chat;
 	clearUnread(chat.id);
 	updateChatHeader(chat);
-	els.messages.innerHTML = '';
 	els.composer.classList.remove('hidden');
 	els.attachFile.classList.remove('hidden');
 	state.messages = [];
@@ -899,19 +943,36 @@ async function openChat(chat) {
 	state.lastId = '';
 	state.hasOlder = false;
 	state.loadingOlder = false;
-	updateLoadOlder();
-	renderChatList();
-
-	try {
-		const detail = await api.chatDetail(chat.id);
-		state.active = detail.chat;
-		updateChatHeader(detail.chat);
-	} catch (error) {
-		console.warn('[account] chat detail failed', error);
+	const cached = state.chatCache.get(chat.id);
+	if (cached) {
+		state.messages = cached.messages.slice();
+		state.hasOlder = cached.hasOlder;
+		state.lastAt = cached.lastAt;
+		state.lastId = cached.lastId;
+		renderMessages();
+	} else {
+		renderMessagesLoading();
 	}
+	updateLoadOlder();
+	markChatRowActive(chat.id);
+	els.appView.classList.add('chat-open');
+	startPolling();
+	els.input.focus();
 
-	try {
-		const data = await api.messages(chat.id, { limit: 50 });
+	// 详情和消息互不依赖，并行请求；已有缓存时先秒开，再后台刷新。
+	// 1:1 的 peer/friend/peerReadAt 已在会话列表里，不必再请求详情。
+	const detailPromise = chat.type === 'group'
+		? api.chatDetail(chat.id).then((detail) => {
+			if (seq !== state.openSeq) return;
+			state.active = detail.chat;
+			updateChatHeader(detail.chat);
+		}).catch((error) => {
+			console.warn('[account] chat detail failed', error);
+		})
+		: Promise.resolve();
+
+	const messagesPromise = api.messages(chat.id, { limit: 50 }).then((data) => {
+		if (seq !== state.openSeq) return;
 		state.messages = data.messages || [];
 		state.hasOlder = Boolean(data.hasMore);
 		const last = state.messages[state.messages.length - 1];
@@ -919,17 +980,25 @@ async function openChat(chat) {
 		state.lastId = last ? last.id : '';
 		state.lastReadSent = 0;
 		renderMessages();
+		rememberActiveChat();
 		scheduleMarkRead();
-	} catch (error) {
+	}).catch((error) => {
 		console.warn('[account] messages failed', error);
-	}
+		if (seq === state.openSeq && !cached) {
+			els.messages.innerHTML = '';
+			const failed = document.createElement('div');
+			failed.className = 'messages-loading';
+			failed.textContent = '消息加载失败，稍后重试';
+			els.messages.appendChild(failed);
+		}
+	});
 
-	els.appView.classList.add('chat-open');
-	startPolling();
-	els.input.focus();
+	await Promise.allSettled([detailPromise, messagesPromise]);
 }
 
 function closeChat() {
+	rememberActiveChat();
+	state.openSeq += 1;
 	els.appView.classList.remove('chat-open');
 	state.activeSecret = null;
 	stopPolling();

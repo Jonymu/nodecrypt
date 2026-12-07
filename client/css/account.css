@@ -772,3 +772,11 @@ button { cursor: pointer; }
 
 .msg-read { color: var(--accent); font-size: 10px; }
 .msg-read:empty { display: none; }
+
+.messages-loading {
+	margin: auto;
+	padding: 28px 16px;
+	color: var(--muted);
+	font-size: 13px;
+	text-align: center;
+}

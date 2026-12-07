@@ -370,23 +370,30 @@ async function sendMessage(env, chatId, user, body, request) {
 }
 
 async function chatDetail(env, chatId, user) {
-	const chat = await env.DB.prepare('SELECT id, type, title, created_by, created_at, group_handle FROM chats WHERE id = ?')
-		.bind(chatId).first();
+	// chat 与成员互不依赖，先并行；随后好友/已读也只再等一轮。
+	const [chat, rows] = await Promise.all([
+		env.DB.prepare('SELECT id, type, title, created_by, created_at, group_handle FROM chats WHERE id = ?')
+			.bind(chatId).first(),
+		env.DB.prepare(
+			"SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, COALESCE(p.avatar_file_id, '') AS avatar, " +
+			'cm.role AS role, cm.joined_at AS joinedAt ' +
+			'FROM chat_members cm JOIN users u ON u.id = cm.user_id ' +
+			'LEFT JOIN profiles p ON p.user_id = u.id ' +
+			'WHERE cm.chat_id = ? ORDER BY cm.joined_at'
+		).bind(chatId).all()
+	]);
 	if (!chat) return null;
-	const rows = await env.DB.prepare(
-		"SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, COALESCE(p.avatar_file_id, '') AS avatar, " +
-		'cm.role AS role, cm.joined_at AS joinedAt ' +
-		'FROM chat_members cm JOIN users u ON u.id = cm.user_id ' +
-		'LEFT JOIN profiles p ON p.user_id = u.id ' +
-		'WHERE cm.chat_id = ? ORDER BY cm.joined_at'
-	).bind(chatId).all();
 	const members = rows.results || [];
 	const peer = chat.type === 'direct' ? members.find((member) => member.id !== user.id) || null : null;
-	const friend = chat.type === 'direct' && peer ? await areFriends(env, user.id, peer.id) : true;
+	let friend = true;
 	let peerReadAt = 0;
 	if (chat.type === 'direct' && peer) {
-		const read = await env.DB.prepare('SELECT last_read_at FROM chat_reads WHERE chat_id = ? AND user_id = ?')
-			.bind(chat.id, peer.id).first();
+		const [isFriend, read] = await Promise.all([
+			areFriends(env, user.id, peer.id),
+			env.DB.prepare('SELECT last_read_at FROM chat_reads WHERE chat_id = ? AND user_id = ?')
+				.bind(chat.id, peer.id).first()
+		]);
+		friend = Boolean(isFriend);
 		peerReadAt = Number(read && read.last_read_at) || 0;
 	}
 	return {
