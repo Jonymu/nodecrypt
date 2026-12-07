@@ -44,6 +44,7 @@
 - 2026-12-07 优化：会话列表改单条聚合 SQL；WS 在线时轮询降到 120s/60s、页面隐藏暂停；历史消息支持“加载更早”；登录清理过期 session；非好友每日限制改为原子 INSERT；登录/发消息/上传/SFU 使用 D1 共享限流；静态资源加 CSP/HSTS 等安全头；unfurl 加 Cache API；文件卡片支持预览/元信息/下载。
 - 2026-12-07 群通话：恢复 `worker/sfu.js` 作为 Cloudflare Realtime SFU 代理，`/api/chat/ws` 转发群通话 join/tracks/leave，客户端 `groupCall.js` 发布/订阅 SFU；大群推送在 `worker/push.js` 按 50 人分批。SFU 会话创建与群通话信令已用 3 个真实账号 E2E 验证；实际 WebRTC 媒体未在无头环境验证。
 - 2026-12-07 账号与 UI：设置里支持改密码（当前会话保留，其他会话失效）；会话列表未读 badge + 标题总数（localStorage）；media viewer 修复图片超出屏幕；消息分页增加 `beforeId/afterId` 同毫秒游标。
+- 2026-12-07 消息删除：`DELETE /api/chats/:id/messages/:mid`，发送者或群 owner/admin 可软删除，推送 `message-delete`，会话列表预览同步更新；文件字节不删除。
 - 测试：29/29（新增限流、分批推送、SFU 代理、文件元信息）；CI 通过。优化后生产 E2E 24/24（群通话信令、SFU 会话、文件下载、历史分页、非好友并发、安全头、unfurl）；改密 E2E 1/1、分页 id 游标 1/1。
 
 ## 关键决策

@@ -9,7 +9,7 @@ Live demo: <https://chat.120985.xyz>
 ## ✨ Features
 
 - **Accounts**: unique ID (3–32 letters/digits/underscore, case-insensitive) plus a free display name; the ID is used to log in, search and add friends. Settings include password change, which signs out other sessions.
-- **1:1 & groups**: find people by ID or create a group. Every group has a unique ID starting with `room` (custom suffix allowed), searchable and joinable without an invite.
+- **1:1 & groups**: find people by ID or create a group. Every group has a unique ID starting with `room` (custom suffix allowed), searchable and joinable without an invite; messages can be deleted.
 - **Friends**: send a request by ID; once accepted, messaging/files/calls are unrestricted.
 - **Non-friend limits**: one text message per 24 hours per direction in a 1:1 chat; files and calls are blocked until you become friends.
 - **Files**: stored on a Telegram bot by default (K-Vault style), falling back to R2/KV. Images, video and audio preview inline; file cards show name, size, type, dimensions and duration with a download button.
