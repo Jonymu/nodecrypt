@@ -28,7 +28,7 @@
 - 群：唯一 `room` ID（`room[a-z0-9_]{3,28}`，可自定义后缀，留空自动生成 8 位），`GET /api/chats/discover?q=` 搜索，`POST /api/chats/join {id}` 加入（兼容旧 UUID）；群消息不受好友限制。
 - 文件上限按存储：Telegram 云 API 20MB、KV 20MB、R2 20MB；前端从 `/api/files/config` 读取。文件消息携带 `name/size/mime` 和可选的 `width/height/duration`；下载接口支持 `?download=1` 强制 attachment。
 - Secret Chat：消息只在内存，刷新/退出即消失；单会话最多 500 条。
-- 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100（服务端多取 1 条判断 `hasMore`）；PBKDF2-SHA256 100000 次（Workers 上限）。
+- 限制：ID 3–32 位字母/数字/_；名称 1–32；密码 6–128；单条消息 4000 字；分页最多 100（服务端多取 1 条判断 `hasMore`，用 `beforeId/afterId` 处理同毫秒消息）；PBKDF2-SHA256 100000 次（Workers 上限）。
 - 群通话：每位参与者一条 Cloudflare Realtime SFU 会话，应用层不限制人数；信令只存在 DO 内存，断线/DO 重启即丢失。
 
 ## 当前状态（2026-12-07）

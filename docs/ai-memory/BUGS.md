@@ -57,7 +57,7 @@
 | 旧房间后端/Docker/v2 代码留在仓库 | 已删除；本地归档 `../skylark-legacy-reference/` 与 tag `legacy-room-mode` |
 | 会话列表 N+1 查询 | 改为单条聚合 SQL，一次取回对方资料/好友状态/最后消息 |
 | WS 在线仍 15 秒轮询 | WS 在线降到 120s/60s，断线 15s，页面隐藏暂停；重连指数退避 |
-| 历史只能看最近 50 条 | 增加 `before` 翻页与“加载更早消息”，`hasMore` 多取 1 条判断 |
+| 历史只能看最近 50 条 | 增加 `before/beforeId` 翻页与“加载更早消息”，`hasMore` 多取 1 条判断；同毫秒消息用 id 兜底 |
 | 过期 session 永久堆积 | 登录时清理 `expires_at <= now` |
 | 非好友每日一条可并发绕过 | 改为单条 `INSERT ... SELECT ... WHERE` 原子判断 |
 | 限流只在 isolate 内存 | 新增 D1 `rate_limits` 共享计数，登录/发消息/上传/SFU 使用 |
