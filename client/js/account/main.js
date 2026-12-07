@@ -35,6 +35,7 @@ const state = {
 	maxFileBytes: 20 * 1024 * 1024,
 	canCall: false,
 	chatFilter: '',
+	unread: {},
 	seq: { direct: 0, friend: 0, group: 0, secret: 0 }
 };
 
@@ -184,6 +185,7 @@ function showApp() {
 	els.meName.textContent = state.me.display_name || state.me.handle;
 	els.meId.textContent = '@' + state.me.handle;
 	paintAvatar(els.meAvatar, state.me.avatar, state.me.display_name || state.me.handle);
+	loadUnread();
 	initSecret();
 	initChatSocket();
 	initCall({
@@ -197,6 +199,53 @@ function showApp() {
 	}).catch(() => {});
 	loadFriends();
 	loadRequests();
+}
+
+function unreadStorageKey() {
+	return state.me ? 'skylark_unread:' + state.me.id : '';
+}
+
+function loadUnread() {
+	state.unread = {};
+	const key = unreadStorageKey();
+	if (!key) return;
+	try {
+		const raw = localStorage.getItem(key);
+		const data = raw ? JSON.parse(raw) : null;
+		if (data && typeof data === 'object') state.unread = data;
+	} catch (error) {
+		state.unread = {};
+	}
+	updateUnreadTitle();
+}
+
+function saveUnread() {
+	const key = unreadStorageKey();
+	if (!key) return;
+	try { localStorage.setItem(key, JSON.stringify(state.unread)); } catch (error) { /* ignore */ }
+}
+
+function totalUnread() {
+	return Object.values(state.unread).reduce((sum, value) => sum + (Number(value) || 0), 0);
+}
+
+function updateUnreadTitle() {
+	const total = totalUnread();
+	document.title = (total > 0 ? '(' + total + ') ' : '') + 'Skylark · 云雀聊天';
+}
+
+function bumpUnread(chatId) {
+	if (!chatId) return;
+	state.unread[chatId] = (Number(state.unread[chatId]) || 0) + 1;
+	saveUnread();
+	updateUnreadTitle();
+}
+
+function clearUnread(chatId) {
+	if (!chatId || !state.unread[chatId]) return;
+	delete state.unread[chatId];
+	saveUnread();
+	updateUnreadTitle();
 }
 
 function formatTime(ts) {
@@ -280,6 +329,13 @@ function renderChatList() {
 		time.textContent = formatTime(chat.lastMessage && chat.lastMessage.createdAt);
 		title.appendChild(name);
 		title.appendChild(time);
+		const unread = Number(state.unread[chat.id]) || 0;
+		if (unread > 0) {
+			const badge = document.createElement('span');
+			badge.className = 'badge unread-badge';
+			badge.textContent = unread > 99 ? '99+' : String(unread);
+			title.appendChild(badge);
+		}
 		const last = document.createElement('div');
 		last.className = 'chat-item-last';
 		last.textContent = chat.lastMessage ? chat.lastMessage.body : '暂无消息';
@@ -739,6 +795,7 @@ function openSecret(session) {
 async function openChat(chat) {
 	state.activeSecret = null;
 	state.active = chat;
+	clearUnread(chat.id);
 	updateChatHeader(chat);
 	els.messages.innerHTML = '';
 	els.composer.classList.remove('hidden');
@@ -1566,8 +1623,11 @@ window.addEventListener('chat:event', (event) => {
 		return;
 	}
 	if (data.type === 'message' && data.message) {
-		if (state.active && !state.activeSecret && state.active.id === data.message.chatId) {
+		const active = state.active && !state.activeSecret && state.active.id === data.message.chatId;
+		if (active) {
 			pushMessage(data.message);
+		} else if (data.message.senderId !== state.me.id) {
+			bumpUnread(data.message.chatId);
 		}
 		scheduleChatsRefresh();
 		return;

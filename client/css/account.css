@@ -212,10 +212,11 @@ button { cursor: pointer; }
 .chat-item.active { background: var(--panel-3); }
 .chat-item-main { flex: 1; min-width: 0; }
 .chat-item-title { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-.chat-item-title .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-item-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item-title .time { color: var(--muted); font-size: 10px; font-weight: 400; flex: 0 0 auto; }
 .chat-item-last { color: var(--muted); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item .badge { flex: 0 0 auto; }
+.unread-badge { box-shadow: 0 0 0 2px rgba(94, 168, 255, .16); }
 .empty { padding: 28px 16px; color: var(--muted); font-size: 13px; text-align: center; }
 
 .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
