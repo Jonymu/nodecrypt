@@ -246,19 +246,22 @@ async function listChats(env, user) {
 		'WHEN EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ? AND f.peer_id = peer.id AND f.status = \'accepted\') THEN 1 ' +
 		'ELSE 0 END AS is_friend, ' +
 		'lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at, ' +
-		'pr.last_read_at AS peer_read_at ' +
+		'pr.last_read_at AS peer_read_at, ' +
+		'(SELECT COUNT(*) FROM messages mu WHERE mu.chat_id = c.id AND mu.deleted = 0 ' +
+		'  AND mu.sender_id <> ? AND mu.created_at > COALESCE(mr.last_read_at, 0)) AS unread ' +
 		'FROM chats c ' +
 		'JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = ? ' +
 		"LEFT JOIN chat_members pm ON pm.chat_id = c.id AND pm.user_id <> ? AND c.type = 'direct' " +
 		'LEFT JOIN users peer ON peer.id = pm.user_id ' +
 		'LEFT JOIN profiles pp ON pp.user_id = peer.id ' +
 		'LEFT JOIN chat_reads pr ON pr.chat_id = c.id AND pr.user_id = peer.id ' +
+		'LEFT JOIN chat_reads mr ON mr.chat_id = c.id AND mr.user_id = ? ' +
 		'LEFT JOIN messages lm ON lm.id = (' +
 		'  SELECT m.id FROM messages m WHERE m.chat_id = c.id AND m.deleted = 0 ' +
 		'  ORDER BY m.created_at DESC LIMIT 1' +
 		') ' +
 		'ORDER BY COALESCE(lm.created_at, c.created_at) DESC LIMIT 100'
-	).bind(user.id, user.id, user.id).all();
+	).bind(user.id, user.id, user.id, user.id, user.id).all();
 	return (rows.results || []).map((row) => {
 		const peer = row.peer_id ? {
 			id: row.peer_id,
@@ -274,6 +277,7 @@ async function listChats(env, user) {
 			friend: Boolean(row.is_friend),
 			groupId: row.type === 'group' ? (row.group_handle || '') : '',
 			peerReadAt: Number(row.peer_read_at) || 0,
+			unread: Number(row.unread) || 0,
 			createdAt: row.created_at,
 			lastMessage: row.last_at ? { body: messagePreview(row.last_kind, row.last_body), createdAt: row.last_at } : null
 		};
@@ -376,9 +380,10 @@ async function chatDetail(env, chatId, user) {
 			.bind(chatId).first(),
 		env.DB.prepare(
 			"SELECT u.id AS id, u.handle AS handle, u.display_name AS display_name, COALESCE(p.avatar_file_id, '') AS avatar, " +
-			'cm.role AS role, cm.joined_at AS joinedAt ' +
+			'cm.role AS role, cm.joined_at AS joinedAt, COALESCE(cr.last_read_at, 0) AS readAt ' +
 			'FROM chat_members cm JOIN users u ON u.id = cm.user_id ' +
 			'LEFT JOIN profiles p ON p.user_id = u.id ' +
+			'LEFT JOIN chat_reads cr ON cr.chat_id = cm.chat_id AND cr.user_id = cm.user_id ' +
 			'WHERE cm.chat_id = ? ORDER BY cm.joined_at'
 		).bind(chatId).all()
 	]);

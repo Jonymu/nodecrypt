@@ -385,10 +385,27 @@ function renderChatList() {
 	}
 }
 
+function applyServerUnread(chats) {
+	let changed = false;
+	for (const chat of chats || []) {
+		const server = Number(chat.unread) || 0;
+		if ((Number(state.unread[chat.id]) || 0) !== server) {
+			if (server > 0) state.unread[chat.id] = server;
+			else delete state.unread[chat.id];
+			changed = true;
+		}
+	}
+	if (changed) {
+		saveUnread();
+		updateUnreadTitle();
+	}
+}
+
 async function loadChats() {
 	try {
 		const data = await api.listChats();
 		state.chats = data.chats || [];
+		applyServerUnread(state.chats);
 		if (state.active) {
 			const fresh = state.chats.find((chat) => chat.id === state.active.id);
 			if (fresh) {
@@ -639,9 +656,27 @@ function maybePreview(body, text) {
 	}).catch(() => {});
 }
 
+function groupReadCount(message) {
+	if (!state.active || state.active.type !== 'group' || !Array.isArray(state.active.members)) return 0;
+	const at = Number(message.createdAt) || 0;
+	return state.active.members.filter((member) => (
+		member.id !== state.me.id && (Number(member.readAt) || 0) >= at
+	)).length;
+}
+
+function readLabel(message) {
+	if (!state.active || state.activeSecret) return '';
+	if (state.active.type === 'direct') {
+		return (Number(state.active.peerReadAt) || 0) >= message.createdAt ? '已读' : '';
+	}
+	const count = groupReadCount(message);
+	return count > 0 ? count + ' 人已读' : '';
+}
+
 function messageElement(message) {
 	const mine = message.senderId === state.me.id;
 	const direct = state.active && state.active.type === 'direct' && !state.activeSecret;
+	const group = state.active && state.active.type === 'group' && !state.activeSecret;
 	const row = document.createElement('div');
 	row.className = 'msg ' + (mine ? 'me' : 'other');
 	if (!mine) {
@@ -668,10 +703,10 @@ function messageElement(message) {
 	const time = document.createElement('div');
 	time.className = 'msg-time';
 	time.textContent = formatTime(message.createdAt);
-	if (mine && direct) {
+	if (mine && (direct || group)) {
 		const read = document.createElement('span');
 		read.className = 'msg-read';
-		read.textContent = (Number(state.active.peerReadAt) || 0) >= message.createdAt ? '已读' : '';
+		read.textContent = readLabel(message);
 		time.appendChild(read);
 	}
 	if (mine && state.active && !state.activeSecret) {
@@ -740,8 +775,8 @@ function renderMessages() {
 }
 
 function refreshReadReceipts() {
-	if (!state.active || state.active.type !== 'direct' || state.activeSecret) return;
-	const peerReadAt = Number(state.active.peerReadAt) || 0;
+	if (!state.active || state.activeSecret) return;
+	if (state.active.type !== 'direct' && state.active.type !== 'group') return;
 	for (const message of state.messages) {
 		if (message.senderId !== state.me.id) continue;
 		const row = Array.from(els.messages.children).find((item) => item.dataset.messageId === message.id);
@@ -754,7 +789,7 @@ function refreshReadReceipts() {
 			read.className = 'msg-read';
 			time.appendChild(read);
 		}
-		read.textContent = peerReadAt >= message.createdAt ? '已读' : '';
+		read.textContent = readLabel(message);
 	}
 }
 
@@ -1917,9 +1952,14 @@ window.addEventListener('chat:event', (event) => {
 		return;
 	}
 	if (data.type === 'read') {
-		if (state.active && !state.activeSecret && state.active.type === 'direct' && state.active.peer &&
-			String(state.active.peer.id) === String(data.userId)) {
-			state.active.peerReadAt = Math.max(Number(state.active.peerReadAt) || 0, Number(data.at) || 0);
+		if (state.active && !state.activeSecret) {
+			if (state.active.type === 'direct' && state.active.peer &&
+				String(state.active.peer.id) === String(data.userId)) {
+				state.active.peerReadAt = Math.max(Number(state.active.peerReadAt) || 0, Number(data.at) || 0);
+			} else if (state.active.type === 'group' && Array.isArray(state.active.members)) {
+				const member = state.active.members.find((item) => String(item.id) === String(data.userId));
+				if (member) member.readAt = Math.max(Number(member.readAt) || 0, Number(data.at) || 0);
+			}
 			refreshReadReceipts();
 		}
 		return;
