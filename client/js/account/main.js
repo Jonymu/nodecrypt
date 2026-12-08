@@ -135,6 +135,36 @@ function toast(message) {
 	toastTimer = setTimeout(() => el.remove(), 3500);
 }
 
+// 上传进度条：挂在 toast 上方，不阻塞输入框
+function uploadProgress(name, ratio) {
+	let el = document.getElementById('upload-progress');
+	if (!el) {
+		el = document.createElement('div');
+		el.id = 'upload-progress';
+		el.className = 'upload-progress';
+		const label = document.createElement('div');
+		label.className = 'upload-progress-label';
+		const bar = document.createElement('div');
+		bar.className = 'upload-progress-bar';
+		const fill = document.createElement('div');
+		fill.className = 'upload-progress-fill';
+		bar.appendChild(fill);
+		el.appendChild(label);
+		el.appendChild(bar);
+		document.body.appendChild(el);
+	}
+	const label = el.querySelector('.upload-progress-label');
+	const fill = el.querySelector('.upload-progress-fill');
+	const percent = Math.max(0, Math.min(100, Math.round((Number(ratio) || 0) * 100)));
+	label.textContent = '上传 ' + name + ' · ' + percent + '%';
+	fill.style.width = percent + '%';
+}
+
+function clearUploadProgress() {
+	const el = document.getElementById('upload-progress');
+	if (el) el.remove();
+}
+
 function friendlyError(error) {
 	const code = error && error.message;
 	if (code === 'friend_required') return '加好友后才能发文件和通话；非好友每天只能发一条文字';
@@ -1086,9 +1116,10 @@ async function uploadFiles(files) {
 			continue;
 		}
 		try {
-			toast('正在上传 ' + file.name + '…');
+			uploadProgress(file.name, 0);
 			const meta = await probeMedia(file);
-			const data = await api.uploadFile(file);
+			const data = await api.uploadFile(file, (ratio) => uploadProgress(file.name, ratio));
+			clearUploadProgress();
 			const body = JSON.stringify({
 				fileId: data.file.id,
 				name: data.file.name,
@@ -1100,6 +1131,7 @@ async function uploadFiles(files) {
 			pushMessage(sent.message);
 			loadChats();
 		} catch (error) {
+			clearUploadProgress();
 			toast('上传失败：' + friendlyError(error));
 		}
 	}
@@ -1765,8 +1797,9 @@ async function onAvatarPicked(file) {
 		return;
 	}
 	try {
-		toast('正在上传头像…');
-		const uploaded = await api.uploadFile(file);
+		uploadProgress(file.name || '头像', 0);
+		const uploaded = await api.uploadFile(file, (ratio) => uploadProgress(file.name || '头像', ratio));
+		clearUploadProgress();
 		const data = await api.updateProfile({ avatar_file_id: uploaded.file.id });
 		state.me = data.user;
 		paintAvatar(els.settingsAvatar, state.me.avatar, state.me.display_name || state.me.handle);
@@ -1774,6 +1807,7 @@ async function onAvatarPicked(file) {
 		loadChats();
 		toast('头像已更新');
 	} catch (error) {
+		clearUploadProgress();
 		toast('头像更新失败：' + friendlyError(error));
 	}
 }

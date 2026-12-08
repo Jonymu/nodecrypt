@@ -780,3 +780,39 @@ button { cursor: pointer; }
 	font-size: 13px;
 	text-align: center;
 }
+
+/* upload progress */
+.upload-progress {
+	position: fixed;
+	left: 50%;
+	bottom: 84px;
+	transform: translateX(-50%);
+	width: min(360px, 88vw);
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: rgba(17, 25, 37, .96);
+	border: 1px solid var(--line);
+	box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+	z-index: 60;
+}
+.upload-progress-label {
+	font-size: 12px;
+	color: var(--muted);
+	margin-bottom: 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.upload-progress-bar {
+	height: 4px;
+	border-radius: 999px;
+	background: var(--panel-2);
+	overflow: hidden;
+}
+.upload-progress-fill {
+	height: 100%;
+	width: 0;
+	border-radius: 999px;
+	background: var(--accent);
+	transition: width .15s ease;
+}

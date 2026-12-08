@@ -111,13 +111,29 @@ export function fileConfig() {
 	return request('/api/files/config');
 }
 
-export async function uploadFile(file) {
-	const form = new FormData();
-	form.append('file', file, file.name || 'file');
-	const response = await fetch('/api/files', { method: 'POST', body: form });
-	const data = await response.json().catch(() => ({}));
-	if (!response.ok || !data.file) throw new Error(data.error || 'upload failed');
-	return data;
+// fetch 没有上传进度，这里用 XHR；onProgress 传 0–1。
+export function uploadFile(file, onProgress) {
+	return new Promise((resolve, reject) => {
+		const form = new FormData();
+		form.append('file', file, file.name || 'file');
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', '/api/files');
+		xhr.withCredentials = true;
+		if (typeof onProgress === 'function' && xhr.upload) {
+			xhr.upload.addEventListener('progress', (event) => {
+				if (event.lengthComputable) onProgress(event.loaded / event.total);
+			});
+		}
+		xhr.addEventListener('load', () => {
+			let data = null;
+			try { data = JSON.parse(xhr.responseText); } catch (error) { data = null; }
+			if (xhr.status >= 200 && xhr.status < 300 && data && data.file) resolve(data);
+			else reject(new Error((data && data.error) || 'HTTP ' + xhr.status));
+		});
+		xhr.addEventListener('error', () => reject(new Error('network error')));
+		xhr.addEventListener('abort', () => reject(new Error('upload aborted')));
+		xhr.send(form);
+	});
 }
 
 export function searchUsers(query) {

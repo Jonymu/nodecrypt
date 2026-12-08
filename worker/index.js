@@ -10,6 +10,7 @@ import { handleChats } from './chats.js';
 import { handleFiles } from './files.js';
 import { handleSfu } from './sfu.js';
 import { handleCalls } from './calls.js';
+import { handleHealth } from './health.js';
 import { handleUsers } from './users.js';
 import { areFriends, handleFriends } from './friends.js';
 
@@ -35,6 +36,9 @@ export default {
 			}
 			return new Response('not found', { status: 404 });
 		}
+
+		// 健康检查：部署后确认 D1 迁移是否已跑（不返回用户数据）
+		if (url.pathname === '/api/health') return handleHealth(env);
 
 		// 链接预览：抓取目标网页的 OpenGraph 信息
 		if (url.pathname === '/api/unfurl') {
