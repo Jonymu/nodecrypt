@@ -18,7 +18,7 @@ Live demo: <https://chat.120985.xyz>
 - **Voice/video calls**: 1:1 WebRTC P2P (friends only); group calls use Cloudflare Realtime SFU, with every participant publishing/subscribing to the same SFU and no app-level participant cap.
 - **Secret Chat**: 1:1 P-256 ECDH + HKDF + AES-256-GCM, memory only on both client and server.
 - **Realtime**: Durable Object WebSocket push, batched at 50 users per request for large groups; slow fallback polling while the WebSocket is online, paused when the page is hidden; unread badges and a title counter.
-- **Read receipts & notifications**: 1:1 messages show a read marker; system notifications can be enabled in settings and return to the chat on click.
+- **Read receipts & notifications**: 1:1 messages show a read marker, groups show "N read"; unread counts come from the server (correct across devices); system notifications can be enabled in settings and return to the chat on click.
 
 ## 🚀 Deploy (Cloudflare Workers)
 
